@@ -13,7 +13,7 @@ import { LiveHub } from '../src/api/live.js';
 import { SessionStore } from '../src/auth/session.js';
 import { LoginLimiter } from '../src/auth/limiter.js';
 import { hashPassword } from '../src/auth/password.js';
-import { PRESET_LABELS } from '../src/commands/presets.js';
+import { PRESET_LABELS, PRESETS } from '../src/commands/presets.js';
 import type { PtyStream } from '../src/commands/breakglass.js';
 import type { Cmd, CmdResult } from '../src/protocol.js';
 import type { Overview, StationDetail, SettingsView } from '../src/api/types.js';
@@ -196,10 +196,10 @@ describe('overview + station detail', () => {
     expect((await app.inject({ method: 'GET', url: '/api/stations/nope', headers: { cookie } })).statusCode).toBe(404);
   });
 
-  it('GET /api/presets returns PRESET_LABELS; GET /api/audit lists entries', async () => {
+  it('GET /api/presets returns {labels, presets}; GET /api/audit lists entries', async () => {
     const { app } = setup();
     const { cookie } = await login(app);
-    expect((await app.inject({ method: 'GET', url: '/api/presets', headers: { cookie } })).json()).toEqual(PRESET_LABELS);
+    expect((await app.inject({ method: 'GET', url: '/api/presets', headers: { cookie } })).json()).toEqual({ labels: PRESET_LABELS, presets: PRESETS });
     const a = (await app.inject({ method: 'GET', url: '/api/audit?limit=10', headers: { cookie } })).json() as { action: string }[];
     expect(a.map((x) => x.action)).toContain('login');
   });
@@ -600,5 +600,77 @@ describe('final review I6: NDJSON through nginx / Cloudflare', () => {
     expect(lines.filter((l) => l.station)).toEqual([expect.objectContaining({ station: 'stb-01' })]);
     expect((await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: { targets: ['stb-01'], spec: { kind: 'preset', name: 'status' }, timeoutS: 601 } })).statusCode).toBe(400);
     expect((await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: { targets: ['stb-01'], spec: { kind: 'preset', name: 'status' }, timeoutS: 600 } })).statusCode).toBe(200);
+  });
+});
+
+describe('link mode (task 19)', () => {
+  const link = (o: object = {}) => JSON.stringify({ iface: 'wlan0', ssid: 'BACKUP', default_iface: 'wlan0', default_metric: 700, tether: false,
+    wifiid: { profile: 'p', primary_ssid: 'PRIMARY', backup_ssid: 'BACKUP', stb_id: null, backup_active: true, failover_active: false, reason: 'weak', hold_until: null, paused: false }, ...o });
+  const putLink = (db: ReturnType<typeof openDb>, id: number, ts: number, mode: string, json: string, since = ts - 60_000) =>
+    db.prepare('INSERT INTO station_link(station_id, ts, mode, ssid, primary_ssid, backup_ssid, default_iface, reason, since_ts, link_json) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(id, ts, mode, mode === 'backup_wifi' ? 'BACKUP' : 'PRIMARY', 'PRIMARY', 'BACKUP', 'wlan0', 'weak', since, json);
+
+  it('overview marks backup stations (linkMode, kpi, warnings) and leaves stations without link data alone', () => {
+    const { db, deps } = setup();
+    const now = Date.now();
+    putLink(db, 5, now - 5_000, 'backup_wifi', link());
+    putLink(db, 6, now - 5_000, 'primary', link({ ssid: 'PRIMARY', wifiid: null }));
+    const o = buildOverview(db, deps.settings, deps.state, now);
+    const r5 = o.stations.find((s) => s.name === 'stb-05')!;
+    expect(r5).toMatchObject({ linkMode: 'backup_wifi', linkSsid: 'BACKUP', linkSince: now - 5_000 - 60_000, status: 'earning' });
+    expect(o.stations.find((s) => s.name === 'stb-06')!.linkMode).toBe('primary');
+    expect(o.stations.find((s) => s.name === 'stb-07')!).toMatchObject({ linkMode: 'unknown', linkSsid: null, linkSince: null });
+    expect(o.kpis.backupCount).toBe(1);
+    expect(o.warnings).toEqual([{ name: 'stb-05', kind: 'backup_wifi', since: now - 5_000 - 60_000, ssid: 'BACKUP', reason: 'weak' }]);
+    expect(o.attention.map((a) => a.name)).not.toContain('stb-05');
+  });
+
+  it('link data older than 5 minutes is unknown (stale / offline station is not shown as backup)', () => {
+    const { db, deps } = setup();
+    const now = Date.now();
+    putLink(db, 4, now - 10 * 60_000, 'backup_wifi', link()); // stb-04 is offline
+    putLink(db, 5, now - 6 * 60_000, 'backup_wifi', link());
+    const o = buildOverview(db, deps.settings, deps.state, now);
+    expect(o.stations.find((s) => s.name === 'stb-04')!.linkMode).toBe('unknown');
+    expect(o.stations.find((s) => s.name === 'stb-05')!.linkMode).toBe('unknown');
+    expect(o.kpis.backupCount).toBe(0);
+    expect(o.warnings).toEqual([]);
+  });
+
+  it('failover is a warning but not counted as backup; detail carries linkHistory', () => {
+    const { db, deps } = setup();
+    const now = Date.now();
+    putLink(db, 8, now - 1_000, 'failover', link({ ssid: 'PRIMARY' }));
+    db.prepare('INSERT INTO link_history(station_id, from_ts, to_ts, mode, ssid, reason) VALUES (8, ?, NULL, ?, ?, ?)').run(now - 60_000, 'failover', 'PRIMARY', 'weak');
+    const o = buildOverview(db, deps.settings, deps.state, now);
+    expect(o.kpis.backupCount).toBe(0);
+    expect(o.warnings).toEqual([expect.objectContaining({ name: 'stb-08', kind: 'failover' })]);
+    const d = buildStationDetail(db, deps.settings, deps.state, 'stb-08', now)!;
+    expect(d.linkHistory).toEqual([{ from: now - 60_000, to: null, mode: 'failover', ssid: 'PRIMARY', reason: 'weak' }]);
+    expect(d.station.linkMode).toBe('failover');
+  });
+
+  it('notify_backup_wifi defaults to true and is settable via /api/settings', async () => {
+    const { app } = setup();
+    const { cookie, csrf } = await login(app);
+    expect(((await app.inject({ method: 'GET', url: '/api/settings', headers: { cookie } })).json() as SettingsView).notify_backup_wifi).toBe(true);
+    const put = await app.inject({ method: 'PUT', url: '/api/settings', headers: { cookie, 'x-csrf-token': csrf }, payload: { notify_backup_wifi: false } });
+    expect((put.json() as SettingsView).notify_backup_wifi).toBe(false);
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: { cookie, 'x-csrf-token': csrf }, payload: { notify_backup_wifi: 'no' } })).statusCode).toBe(400);
+  });
+
+  it('high-danger preset needs confirm === targets.length even for one target (409), then runs', async () => {
+    const { app, db } = setup();
+    const { cookie, csrf } = await login(app);
+    const h = { cookie, 'x-csrf-token': csrf };
+    const base = { targets: ['stb-01'], spec: { kind: 'preset', name: 'bk_switch' }, timeoutS: 5 };
+    const no = await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: base });
+    expect(no.statusCode).toBe(409);
+    expect(no.json()).toMatchObject({ expected: 1 });
+    expect((await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: { ...base, confirm: 2 } })).statusCode).toBe(409);
+    expect(db.prepare("SELECT COUNT(*) c FROM audit WHERE action='command_rejected'").get()).toEqual({ c: 2 });
+    expect((await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: { ...base, confirm: 1 } })).statusCode).toBe(200);
+    // non-high single target still needs no confirm
+    expect((await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: { ...base, spec: { kind: 'preset', name: 'status' } } })).statusCode).toBe(200);
   });
 });

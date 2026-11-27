@@ -38,6 +38,7 @@ export function rollupAndPrune(db: Database, now: number): void {
     db.prepare('DELETE FROM audit WHERE ts < ?').run(longCutoff);
     db.prepare('DELETE FROM command_results WHERE command_id IN (SELECT id FROM commands WHERE ts < ?)').run(longCutoff);
     db.prepare('DELETE FROM commands WHERE ts < ?').run(longCutoff);
+    db.prepare('DELETE FROM link_history WHERE to_ts IS NOT NULL AND to_ts < ?').run(longCutoff);
     db.prepare('DELETE FROM earn_snapshots WHERE ts < ?').run(longCutoff);
   })();
 }

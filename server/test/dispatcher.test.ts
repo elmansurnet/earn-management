@@ -127,9 +127,9 @@ describe('dispatch', () => {
 });
 
 describe('presets and audit', () => {
-  it('exposes exactly the six presets', () => {
-    expect(Object.keys(PRESET_LABELS).sort()).toEqual(
-      ['earnapp_log', 'reboot', 'restart_earnapp', 'restart_tailscale', 'status', 'update_agent']);
+  it('exposes the legacy six presets (plus the categorized ones)', () => {
+    expect(Object.keys(PRESET_LABELS)).toEqual(expect.arrayContaining(
+      ['earnapp_log', 'reboot', 'restart_earnapp', 'restart_tailscale', 'status', 'update_agent']));
     expect(isPreset('reboot')).toBe(true);
     expect(isPreset('nope')).toBe(false);
     expect(isPreset('toString')).toBe(false);

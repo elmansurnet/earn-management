@@ -431,6 +431,51 @@ describe('e2e with simulated agents (spec 6.1-6.8)', () => {
     for (const a of agents) expect(outagesOf(a.station).at(-1)).toMatchObject({ cause: 'link_down', kind: 'offline' });
   });
 
+  it('(j) wifi backup: informational only (still earning, no outage, no repair); one Telegram message; return -> recovery message', async () => {
+    advance(11 * MIN);
+    await sampleAll();
+    tick(TRACK_MS);
+    await waitFor(async () => (await overview()).attention.length === 0, 5000, 'healthy before the backup scenario');
+    const cmdsBefore = agents.map((a) => a.cmds.length);
+    const outagesBefore = outagesOf('STB-01').length;
+    const before = telegram.length;
+    const wifiid = { profile: 'p', primary_ssid: 'PRIMARY', backup_ssid: 'BACKUP', stb_id: null, backup_active: true, failover_active: false, reason: 'weak', hold_until: null, paused: false };
+    const lk = (backup: boolean) => ({ iface: 'wlan0', ssid: backup ? 'BACKUP' : 'PRIMARY', default_iface: 'wlan0', default_metric: backup ? 700 : 100, tether: false, wifiid: { ...wifiid, backup_active: backup } });
+    a1.sample({ link: lk(false) });
+    await a1.sync();
+    a1.sample({ link: lk(true) });
+    await a1.sync();
+    const o = await overview();
+    expect(o.stations.find((s) => s.name === 'STB-01')).toMatchObject({ linkMode: 'backup_wifi', linkSsid: 'BACKUP', status: 'earning' });
+    expect(o.kpis.backupCount).toBe(1);
+    expect(o.warnings).toEqual([expect.objectContaining({ name: 'STB-01', kind: 'backup_wifi', ssid: 'BACKUP' })]);
+    expect(o.attention).toEqual([]);
+
+    advance(3 * MIN);
+    await sampleAll(); // others send no link; STB-01 keeps its default sample (no link): mode untouched
+    a1.sample({ link: lk(true) });
+    await a1.sync();
+    tick(TRACK_MS);
+    await waitFor(() => telegram.slice(before).some((t) => t.includes('Wi-Fi backup')), 5000, 'backup message');
+    tick(TRACK_MS);
+    await sleep(100);
+    const msgs = telegram.slice(before).filter((t) => t.includes('Wi-Fi backup'));
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).toContain('STB-01');
+
+    a1.sample({ link: lk(false) });
+    await a1.sync();
+    advance(3 * MIN);
+    await sampleAll();
+    a1.sample({ link: lk(false) });
+    await a1.sync();
+    tick(TRACK_MS);
+    await waitFor(() => telegram.slice(before).some((t) => t.includes('kembali ke jalur utama')), 5000, 'recovery message');
+    expect((await row('STB-01'))).toMatchObject({ linkMode: 'primary', status: 'earning' });
+    expect(outagesOf('STB-01')).toHaveLength(outagesBefore);
+    expect(agents.map((a) => a.cmds.length)).toEqual(cmdsBefore);
+  });
+
   it('(h) security smoke: unauthenticated API and /live are refused; encoded path does not bypass', async () => {
     expect((await http('GET', '/api/overview', undefined, false)).status).toBe(401);
     expect((await http('GET', '/%61pi/overview', undefined, false)).status).not.toBe(200);

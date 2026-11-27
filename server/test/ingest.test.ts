@@ -351,3 +351,68 @@ describe('final review I7: ts in seconds', () => {
     await new Promise<void>((r) => srv.close(() => r()));
   });
 });
+
+describe('link mode ingest (task 19)', () => {
+  const lnk = (o: object = {}) => ({ iface: 'wlan0', ssid: 'PRIMARY', default_iface: 'wlan0', default_metric: 100, tether: false,
+    wifiid: { profile: 'p', primary_ssid: 'PRIMARY', backup_ssid: 'BACKUP', stb_id: null, backup_active: false, failover_active: false, reason: null, hold_until: null, paused: false }, ...o });
+  const backup = () => lnk({ ssid: 'BACKUP', wifiid: { ...lnk().wifiid, backup_active: true, reason: 'weak', hold_until: 1_700_000_000_000 } });
+  const smp = (ts: number, link?: unknown) => JSON.stringify({ t: 'sample', ts, cpu_pct: 5, temp_c: 40, uptime_s: 10, local_ip: '10.0.0.2', public_ip: '1.2.3.4', earnapp_active: true, earnapp_since_s: 7, ...(link === undefined ? {} : { link }) });
+  const start = async () => { const ws = await connect(); ws.send(hello('good', 'u')); await wait(100); return ws; };
+
+  it('stores link, link_history rows and one link_mode event per transition; bus emits link_mode', async () => {
+    const ws = await start();
+    const seen: unknown[][] = [];
+    bus.on('link_mode', (...a) => seen.push(a));
+    const t0 = Date.now();
+    ws.send(smp(t0 - 20_000, lnk()));
+    ws.send(smp(t0 - 10_000, backup()));
+    ws.send(smp(t0, backup()));
+    await wait(200);
+    const cur = db.prepare('SELECT * FROM station_link').all() as any[];
+    expect(cur).toHaveLength(1);
+    expect(cur[0]).toMatchObject({ mode: 'backup_wifi', ssid: 'BACKUP', primary_ssid: 'PRIMARY', backup_ssid: 'BACKUP', reason: 'weak', since_ts: t0 - 10_000, ts: t0 });
+    expect(JSON.parse(cur[0].link_json).wifiid.hold_until).toBe(1_700_000_000_000);
+    const h = db.prepare('SELECT mode, from_ts, to_ts FROM link_history ORDER BY from_ts').all();
+    expect(h).toEqual([{ mode: 'primary', from_ts: t0 - 20_000, to_ts: t0 - 10_000 }, { mode: 'backup_wifi', from_ts: t0 - 10_000, to_ts: null }]);
+    const ev = db.prepare("SELECT detail, ts FROM events WHERE kind='link_mode'").all();
+    expect(ev).toEqual([{ detail: 'primary→backup_wifi', ts: t0 - 10_000 }]);
+    expect(seen).toEqual([[1, null, 'primary', 'PRIMARY', 'stb-01'], [1, 'primary', 'backup_wifi', 'BACKUP', 'stb-01']]);
+    ws.send(smp(t0 + 1000, lnk()));
+    await wait(150);
+    expect(db.prepare("SELECT detail FROM events WHERE kind='link_mode' ORDER BY ts").all()).toEqual([{ detail: 'primary→backup_wifi' }, { detail: 'backup_wifi→primary' }]);
+  });
+
+  it('a sample without link (old agent) is stored and does not touch the mode', async () => {
+    const ws = await start();
+    const t0 = Date.now();
+    ws.send(smp(t0 - 5000, backup()));
+    ws.send(smp(t0));
+    await wait(150);
+    expect(db.prepare('SELECT COUNT(*) c FROM samples').get()).toEqual({ c: 2 });
+    expect(db.prepare('SELECT mode, ts FROM station_link').all()).toEqual([{ mode: 'backup_wifi', ts: t0 - 5000 }]);
+    expect(db.prepare('SELECT COUNT(*) c FROM link_history').get()).toEqual({ c: 1 });
+  });
+
+  it('a malformed link is ignored (sample kept, connection stays open, no link rows)', async () => {
+    const ws = await start();
+    let closed = false;
+    ws.on('close', () => { closed = true; });
+    const t0 = Date.now();
+    ws.send(smp(t0 - 3000, 'garbage'));
+    ws.send(smp(t0 - 2000, { iface: 5, tether: 'yes' }));
+    ws.send(smp(t0 - 1000, { ...lnk(), wifiid: { backup_active: 'x' } }));
+    ws.send(smp(t0, lnk()));
+    await wait(200);
+    expect(closed).toBe(false);
+    expect(db.prepare('SELECT COUNT(*) c FROM samples').get()).toEqual({ c: 4 });
+    expect(db.prepare('SELECT mode FROM station_link').all()).toEqual([{ mode: 'primary' }]);
+    expect(db.prepare('SELECT COUNT(*) c FROM link_history').get()).toEqual({ c: 1 });
+  });
+
+  it('agents cannot forge a link_mode event', async () => {
+    const ws = await start();
+    ws.send(JSON.stringify({ t: 'event', ts: Date.now(), kind: 'link_mode', detail: 'primary→backup_wifi' }));
+    await wait(150);
+    expect(db.prepare("SELECT COUNT(*) c FROM events WHERE kind='link_mode'").get()).toEqual({ c: 0 });
+  });
+});

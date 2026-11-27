@@ -6,8 +6,9 @@ import type { Status } from '../status.js';
 import type { Cause } from '../analytics/cause.js';
 import type { Outcome } from '../repair/ladder.js';
 import type { CmdResult } from '../protocol.js';
+import type { LinkMode } from '../analytics/linkMode.js';
 
-export type { Status, Cause, Outcome };
+export type { Status, Cause, Outcome, LinkMode };
 
 export interface Kpis {
   /** Stations not offline. */
@@ -23,6 +24,8 @@ export interface Kpis {
   idle: number;
   /** Number of public IPs currently used by two or more online stations. */
   sharedIpCount: number;
+  /** Online stations currently on the backup Wi-Fi (informational, not an outage). */
+  backupCount: number;
 }
 
 export interface StationRow {
@@ -39,7 +42,15 @@ export interface StationRow {
   cause?: Cause;
   autoRepair: boolean;
   group?: string;
+  /** Network mode derived from the agent's `link`; `unknown` when absent or older than 5 minutes. */
+  linkMode: LinkMode;
+  linkSsid: string | null;
+  /** Start of the current link mode (epoch ms). */
+  linkSince: number | null;
 }
+
+/** Informational notice (never an outage): a station on the backup Wi-Fi or on failover. */
+export interface LinkWarning { name: string; kind: 'backup_wifi' | 'failover'; since: number; ssid: string | null; reason: string | null }
 
 export interface AttentionItem {
   name: string;
@@ -61,6 +72,7 @@ export interface Overview {
   ipRanking: { ip: string; earned7d: number }[];
   sharedIps: { ip: string; stations: string[] }[];
   session: { status: 'valid' | 'expired' | 'error'; checkedAt: number | null };
+  warnings: LinkWarning[];
 }
 
 export interface SamplePoint {
@@ -75,6 +87,7 @@ export interface StationDetail {
   outages: { from: number; to: number | null; cause: Cause | null; kind: Status | null; evidence: { ts: number; kind: string }[] }[];
   /** Agent events of the last 24 h, newest first. */
   events: { ts: number; kind: string; detail: string | null }[];
+  linkHistory: { from: number; to: number | null; mode: LinkMode; ssid: string | null; reason: string | null }[];
 }
 
 export type SessionProviderKind = 'chrome-cdp' | 'manual-cookie';
@@ -87,6 +100,7 @@ export interface SettingsView {
   telegram_chat_id: string | null;
   enroll_token_set: boolean;
   idle_threshold_min: number;
+  notify_backup_wifi: boolean;
   auto_repair_global: boolean;
   auto_repair_kill_switch: boolean;
   auto_repair_groups: string[];
@@ -102,6 +116,7 @@ export interface SettingsPatch {
   telegram_chat_id?: string | null;
   enroll_token?: string | null;
   idle_threshold_min?: number;
+  notify_backup_wifi?: boolean;
   auto_repair_global?: boolean;
   auto_repair_kill_switch?: boolean;
   auto_repair_groups?: string[];

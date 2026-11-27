@@ -16,7 +16,7 @@ import { verifyPassword } from '../auth/password.js';
 import { totpMatchStep, TotpReplayGuard } from '../auth/totp.js';
 import { dispatch, ConfirmationError, type DispatchRun } from '../commands/dispatcher.js';
 import { CommandStore } from '../commands/store.js';
-import { PRESET_LABELS } from '../commands/presets.js';
+import { PRESET_LABELS, PRESETS, presetDanger } from '../commands/presets.js';
 import { openBreakGlass, type PtyStream } from '../commands/breakglass.js';
 import type { StationSend } from '../commands/terminal.js';
 import { REENROLL } from '../ingest/ws.js';
@@ -180,7 +180,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return { ok: true };
   });
 
-  api.get('/presets', async () => PRESET_LABELS);
+  api.get('/presets', async () => ({ labels: PRESET_LABELS, presets: PRESETS }));
 
   api.post('/commands', async (req, reply) => {
     const b = CommandBody.safeParse(req.body);
@@ -188,6 +188,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const targets = [...new Set(b.data.targets)];
     const unknown = unknownTargets(targets);
     if (unknown.length) return bad(reply, `unknown station(s): ${unknown.join(', ')}`);
+    // A `high` preset always needs the typed confirmation, even for a single target.
+    if (b.data.spec.kind === 'preset' && presetDanger(b.data.spec.name) === 'high' && b.data.confirm !== targets.length) {
+      const e = new ConfirmationError(targets.length);
+      audit({ action: 'command_rejected', detail: { targets, count: targets.length, kind: 'preset', command: b.data.spec.name, reason: e.message } });
+      return reply.code(409).send({ error: e.message, expected: e.expected });
+    }
     let run: DispatchRun;
     try {
       run = dispatch(targets, b.data.spec, { timeoutS: b.data.timeoutS, confirm: b.data.confirm }, { send: deps.send, audit, store });

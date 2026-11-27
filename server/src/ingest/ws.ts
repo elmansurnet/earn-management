@@ -2,7 +2,8 @@ import type http from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import type { Database } from 'better-sqlite3';
-import { parseAgentMessage, type Enrolled, type Hello } from '../protocol.js';
+import { recordLink } from '../analytics/linkMode.js';
+import { parseAgentMessage, parseLink, type Enrolled, type Hello } from '../protocol.js';
 import type { Bus } from '../bus.js';
 
 const MAX_AGE_MS = 7 * 24 * 3600_000;
@@ -175,6 +176,11 @@ export function attachIngest(
               if (cur) closeIp.run(sts, cur.id);
               insIp.run(stationId, msg.public_ip, sts);
             }
+          }
+          const link = msg.link === undefined ? null : parseLink(msg.link); // malformed link: dropped, sample kept
+          if (link) {
+            const change = recordLink(db, stationId, sts, link);
+            if (change) bus.emit('link_mode', stationId, change.from, change.to, change.ssid, stationName!);
           }
           bus.emit('sample', stationId, msg);
           break;

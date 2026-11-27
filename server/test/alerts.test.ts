@@ -234,3 +234,46 @@ describe('final review minor: Telegram fetch timeout', () => {
     expect(signal).toBeInstanceOf(AbortSignal);
   });
 });
+
+describe('AlertEngine.reportLink', () => {
+  it('single backup then return: both messages after the window, Indonesian text with ssid', async () => {
+    const { e, sent, adv } = mk();
+    e.reportLink('stb-1', 'backup_wifi', 'WIFI-B');
+    await e.flush();
+    expect(sent).toHaveLength(0);
+    adv(120_000);
+    await e.flush();
+    expect(sent).toEqual([expect.stringContaining('pindah ke Wi-Fi backup')]);
+    expect(sent[0]).toContain('stb-1');
+    expect(sent[0]).toContain('WIFI-B');
+    e.reportLink('stb-1', 'primary');
+    adv(120_000);
+    await e.flush();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain('kembali ke jalur utama');
+  });
+  it('dedupes repeats, groups >= 5, and a return before sending cancels silently', async () => {
+    const { e, sent, adv } = mk();
+    e.reportLink('a', 'backup_wifi'); e.reportLink('a', 'backup_wifi');
+    e.reportLink('a', 'primary'); // unsent -> cancelled
+    adv(120_000);
+    await e.flush();
+    expect(sent).toHaveLength(0);
+    for (let i = 1; i <= 6; i++) e.reportLink('s' + i, 'backup_wifi');
+    await e.flush();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('6 STB');
+    expect(sent[0]).toContain('Wi-Fi backup');
+  });
+  it('a non-backup mode for an unreported station is ignored; does not mix with problem grouping', async () => {
+    const { e, sent, adv } = mk();
+    e.reportLink('x', 'failover');
+    e.report('p', 'offline');
+    e.reportLink('b', 'backup_wifi');
+    adv(120_000);
+    await e.flush();
+    expect(sent).toHaveLength(2);
+    expect(sent.some((s) => s.includes('bermasalah') && s.includes('p'))).toBe(true);
+    expect(sent.some((s) => s.includes('Wi-Fi backup') && s.includes('b'))).toBe(true);
+  });
+});

@@ -79,6 +79,11 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
     log: (m) => log(m),
   });
   tracker = new StatusTracker({ db, settings, alerts, repair, live, state, audit, startedAt, log: (m) => log(m) });
+  // Backup Wi-Fi is informational: notification only (setting-controlled), never an outage or a repair.
+  bus.on('link_mode', (_id, _from, to, ssid, station) => {
+    if (!settings.notifyBackupWifi()) return;
+    alerts.reportLink(station, to, ssid);
+  });
   const evaluate = () => { tracker!.evaluate().catch((e) => log('status tracking failed', e)); };
   const pushOverview = () => {
     if (live.size() === 0) return;

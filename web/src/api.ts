@@ -48,7 +48,8 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
 }
 
 export const getOverview = () => api<Overview>('GET', '/api/overview');
-export const getPresets = () => api<Record<string, string>>('GET', '/api/presets');
+/** The server answers {labels, presets}; the UI still uses the flat name -> label map (grouped UI: task 20). */
+export const getPresets = async () => (await api<{ labels: Record<string, string> }>('GET', '/api/presets')).labels;
 /** More than one target needs `confirm` = the count the owner typed (server answers 409 otherwise). */
 export const repair = (targets: string[], confirm?: number) =>
   api<{ started: string[] }>('POST', '/api/repair', confirm === undefined ? { targets } : { targets, confirm });

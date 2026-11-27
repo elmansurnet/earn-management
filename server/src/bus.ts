@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import type { LinkMode } from './analytics/linkMode.js';
 import type { Sample, AgentEvent, CmdResult, PtyData } from './protocol.js';
 
 export interface BusEvents {
@@ -6,6 +7,8 @@ export interface BusEvents {
   agent_event: [stationId: number, event: AgentEvent];
   cmd_result: [stationId: number, result: CmdResult];
   pty_data: [stationId: number, msg: PtyData];
+  /** Server-detected network mode change (`from` null = first sight). */
+  link_mode: [stationId: number, from: LinkMode | null, to: LinkMode, ssid: string | null, station: string];
   station_connected: [stationId: number];
   station_disconnected: [stationId: number];
   poll: [info: { ts: number; mapped: number; unmapped: number; unmappedTitles: string[] }];

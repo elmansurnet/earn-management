@@ -5,11 +5,30 @@ export const EventKind = z.enum([
   'tailscale_down', 'tailscale_up', 'oom', 'reboot', 'temp_high', 'ip_change',
 ]);
 export type EventKind = z.infer<typeof EventKind>;
+/** Events the SERVER writes itself (never accepted from agents): `link_mode` = "<from>→<to>" network mode change. */
+export type ServerEventKind = EventKind | 'link_mode';
 
 export const Hello = z.object({
   t: z.literal('hello'), station: z.string(), token: z.string(),
   earnapp_uuid: z.string().nullable(), agent_version: z.string(),
 });
+const str = z.string().max(256).nullable();
+/** wifiid-stb state on the STB (null `wifiid` = /etc/wifiid-stb does not exist). `hold_until` = epoch ms. */
+export const Link = z.object({
+  iface: str, ssid: str, default_iface: str, default_metric: z.number().nullable(), tether: z.boolean(),
+  wifiid: z.object({
+    profile: str, primary_ssid: str, backup_ssid: str, stb_id: str,
+    backup_active: z.boolean(), failover_active: z.boolean(), reason: z.string().max(1024).nullable(),
+    hold_until: z.number().nullable(), paused: z.boolean(),
+  }).nullable(),
+});
+export type Link = z.infer<typeof Link>;
+/** Lenient: a malformed `link` is dropped (null), it never invalidates the sample or closes the connection. */
+export function parseLink(raw: unknown): Link | null {
+  const r = Link.safeParse(raw);
+  return r.success ? r.data : null;
+}
+
 /**
  * Units: `ts` = epoch MILLISECONDS (Go: time.Now().UnixMilli()) of when the sample was taken, not
  * when it was (re)sent; `uptime_s` = STB uptime in seconds; `earnapp_since_s` = how long the
@@ -22,6 +41,8 @@ export const Sample = z.object({
   t: z.literal('sample'), ts: z.number(), cpu_pct: z.number(), temp_c: z.number().nullable(),
   uptime_s: z.number(), local_ip: z.string(), public_ip: z.string().nullable(),
   earnapp_active: z.boolean(), earnapp_since_s: z.number().nullable(),
+  /** Optional network info (old agents omit it); validated separately with `parseLink`. */
+  link: z.unknown().optional(),
 });
 /** `ts` = epoch MILLISECONDS of when the event happened (kept through the disk queue). */
 export const AgentEvent = z.object({

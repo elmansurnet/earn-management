@@ -8,7 +8,8 @@ export interface AlertOpts {
   now: () => number;
 }
 
-interface Item { station: string; kind: 'problem' | 'recovery'; status?: Status; cause?: Cause; ts: number }
+type Kind = 'problem' | 'recovery' | 'backup' | 'backup_back';
+interface Item { station: string; kind: Kind; status?: Status; cause?: Cause; ssid?: string | null; ts: number }
 interface Msg { text: string; items: Item[]; onSent?: () => void }
 
 const SESSION_REPEAT_MS = 6 * 3_600_000;
@@ -20,6 +21,7 @@ export class AlertEngine {
   private sessionPending = false;
   private lastSession: number | null = null;
   private summaries: string[] = [];
+  private linkState = new Set<string>();
 
   constructor(private readonly o: AlertOpts) {}
 
@@ -35,8 +37,27 @@ export class AlertEngine {
     if (status !== 'disconnected' && status !== 'offline') return;
     if (this.state.get(station) === status) return;
     this.state.set(station, status);
-    this.pending = this.pending.filter((i) => i.station !== station);
+    this.pending = this.pending.filter((i) => i.station !== station || (i.kind !== 'problem' && i.kind !== 'recovery'));
     this.pending.push({ station, kind: 'problem', status, cause, ts: this.o.now() });
+  }
+
+  /**
+   * Backup Wi-Fi notices (informational): entering `backup_wifi` is reported once (deduped), leaving
+   * it reports the return to the main path. Same debounce/grouping as problems; a return before the
+   * switch was sent cancels both silently. Any mode other than backup_wifi counts as "back".
+   */
+  reportLink(station: string, mode: string, ssid?: string | null): void {
+    if (mode === 'backup_wifi') {
+      if (this.linkState.has(station)) return;
+      this.linkState.add(station);
+      this.pending = this.pending.filter((i) => !(i.station === station && (i.kind === 'backup' || i.kind === 'backup_back')));
+      this.pending.push({ station, kind: 'backup', ssid, ts: this.o.now() });
+      return;
+    }
+    if (!this.linkState.delete(station)) return;
+    const unsent = this.pending.findIndex((i) => i.station === station && i.kind === 'backup');
+    if (unsent >= 0) { this.pending.splice(unsent, 1); return; }
+    this.pending.push({ station, kind: 'backup_back', ts: this.o.now() });
   }
 
   sessionExpired(): void {
@@ -72,7 +93,7 @@ export class AlertEngine {
       out.push({ text, items: [], onSent: () => { const i = this.summaries.indexOf(text); if (i >= 0) this.summaries.splice(i, 1); } });
     }
     const now = this.o.now();
-    for (const kind of ['problem', 'recovery'] as const) {
+    for (const kind of ['problem', 'recovery', 'backup', 'backup_back'] as const) {
       const all = this.pending.filter((i) => i.kind === kind);
       if (all.length >= this.o.groupMin) {
         out.push({ text: this.groupText(kind, all), items: all });
@@ -85,17 +106,22 @@ export class AlertEngine {
     return out;
   }
 
-  private groupText(kind: 'problem' | 'recovery', items: Item[]): string {
+  private groupText(kind: Kind, items: Item[]): string {
     const names = items.map((i) => i.station);
     const shown = names.slice(0, MAX_NAMES).join(', ');
     const rest = names.length > MAX_NAMES ? ` dan ${names.length - MAX_NAMES} lainnya` : '';
-    return kind === 'problem'
-      ? `${names.length} STB bermasalah: ${shown}${rest}`
-      : `${names.length} STB pulih: ${shown}${rest}`;
+    switch (kind) {
+      case 'problem': return `${names.length} STB bermasalah: ${shown}${rest}`;
+      case 'recovery': return `${names.length} STB pulih: ${shown}${rest}`;
+      case 'backup': return `${names.length} STB pindah ke Wi-Fi backup: ${shown}${rest}`;
+      case 'backup_back': return `${names.length} STB kembali ke jalur utama: ${shown}${rest}`;
+    }
   }
 
   private singleText(i: Item): string {
     if (i.kind === 'recovery') return `STB ${i.station} pulih`;
+    if (i.kind === 'backup') return `STB ${i.station} pindah ke Wi-Fi backup${i.ssid ? ` (${i.ssid})` : ''}`;
+    if (i.kind === 'backup_back') return `STB ${i.station} kembali ke jalur utama`;
     return `STB ${i.station} bermasalah: ${i.status}, penyebab: ${i.cause ?? 'unknown'}`;
   }
 }

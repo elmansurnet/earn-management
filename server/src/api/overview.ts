@@ -3,7 +3,8 @@ import { attributeEarnings, findSharedIps, type Delta, type IpSpan } from '../an
 import type { Outcome } from '../repair/ladder.js';
 import type { SettingsService } from './settings.js';
 import { loadStationStates, type StationState } from './stationState.js';
-import type { AttentionItem, Overview, StationDetail, StationRow } from './types.js';
+import { LINK_STALE_MS, type LinkMode } from '../analytics/linkMode.js';
+import type { AttentionItem, LinkWarning, Overview, StationDetail, StationRow } from './types.js';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -38,8 +39,28 @@ const localMidnight = (now: number) => { const d = new Date(now); d.setHours(0, 
 const round = (n: number) => Math.round(n * 1e6) / 1e6;
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 
-function rows(states: StationState[], earned24h: Map<string, number>, shared: Set<string>): StationRow[] {
+interface LinkInfo { mode: LinkMode; ssid: string | null; since: number; reason: string | null }
+
+/**
+ * Current link info per station name. Anything not backed by a fresh sample (last sample or last
+ * link older than 5 minutes, e.g. an offline station) is left out, i.e. treated as `unknown`.
+ */
+function loadLinks(db: Database, states: StationState[], now: number): Map<string, LinkInfo> {
+  const all = db.prepare('SELECT station_id id, ts, mode, ssid, reason, since_ts FROM station_link').all() as
+    { id: number; ts: number; mode: LinkMode; ssid: string | null; reason: string | null; since_ts: number }[];
+  const byId = new Map(all.map((r) => [r.id, r]));
+  const out = new Map<string, LinkInfo>();
+  for (const s of states) {
+    const l = byId.get(s.id);
+    if (!l || !s.last || now - s.last.ts > LINK_STALE_MS || now - l.ts > LINK_STALE_MS) continue;
+    out.set(s.name, { mode: l.mode, ssid: l.ssid, since: l.since_ts, reason: l.reason });
+  }
+  return out;
+}
+
+function rows(states: StationState[], earned24h: Map<string, number>, shared: Set<string>, links: Map<string, LinkInfo>): StationRow[] {
   return states.map((s) => {
+    const link = links.get(s.name);
     const row: StationRow = {
       name: s.name, status: s.status,
       cpuPct: s.last?.cpu_pct ?? null, tempC: s.last?.temp_c ?? null, uptimeS: s.last?.uptime_s ?? null,
@@ -48,6 +69,7 @@ function rows(states: StationState[], earned24h: Map<string, number>, shared: Se
       earned24h: round(s.uuid ? earned24h.get(s.uuid) ?? 0 : 0),
       sharedIp: shared.has(s.name),
       autoRepair: s.autoRepair,
+      linkMode: link?.mode ?? 'unknown', linkSsid: link?.ssid ?? null, linkSince: link?.since ?? null,
     };
     if ((s.status === 'disconnected' || s.status === 'offline') && s.openOutage?.cause) row.cause = s.openOutage.cause;
     if (s.group) row.group = s.group;
@@ -97,6 +119,12 @@ export function buildOverview(db: Database, settings: SettingsService, state: Ru
     })
     .sort((a, b) => (b.durationMs ?? 0) - (a.durationMs ?? 0));
 
+  const links = loadLinks(db, states, now);
+  const warnings: LinkWarning[] = [];
+  for (const [name, l] of links) {
+    if (l.mode === 'backup_wifi' || l.mode === 'failover') warnings.push({ name, kind: l.mode, since: l.since, ssid: l.ssid, reason: l.reason });
+  }
+  warnings.sort((a, b) => a.since - b.since || a.name.localeCompare(b.name));
   const withDash = states.filter((s) => s.earnappUptimeMs !== null).map((s) => s.earnappUptimeMs!);
   return {
     ts: now,
@@ -108,13 +136,15 @@ export function buildOverview(db: Database, settings: SettingsService, state: Ru
       avgStbUptimeS: Math.round(avg(online.filter((s) => s.last?.uptime_s != null).map((s) => s.last!.uptime_s!))),
       idle: states.filter((s) => s.status === 'idle').length,
       sharedIpCount: sharedIps.length,
+      backupCount: warnings.filter((w) => w.kind === 'backup_wifi').length,
     },
-    stations: rows(states, earned24h, sharedNames),
+    stations: rows(states, earned24h, sharedNames, links),
     unmapped: state.unmapped,
     attention,
     ipRanking,
     sharedIps,
     session,
+    warnings,
   };
 }
 
@@ -132,7 +162,7 @@ export function buildStationDetail(db: Database, settings: SettingsService, stat
   }
   const online = states.filter((s) => s.status !== 'offline');
   const shared = new Set([...findSharedIps(online.map((s) => ({ station: s.name, ip: s.last?.public_ip ?? null })))].flatMap(([, st]) => [...st]));
-  const station = rows([me], earned24h, shared)[0]!;
+  const station = rows([me], earned24h, shared, loadLinks(db, [me], now))[0]!;
   const samples = (db.prepare('SELECT ts, cpu_pct, temp_c, uptime_s, earnapp_active FROM samples WHERE station_id=? AND ts >= ? ORDER BY ts').all(id, now - DAY) as
     { ts: number; cpu_pct: number | null; temp_c: number | null; uptime_s: number | null; earnapp_active: number | null }[])
     .map((r) => ({ ts: r.ts, cpuPct: r.cpu_pct, tempC: r.temp_c, uptimeS: r.uptime_s, earnappActive: r.earnapp_active === 1 }));
@@ -146,5 +176,8 @@ export function buildStationDetail(db: Database, settings: SettingsService, stat
       return { from: r.f, to: r.t, cause: r.cause, kind: r.kind, evidence } as StationDetail['outages'][number];
     });
   const events = db.prepare('SELECT ts, kind, detail FROM events WHERE station_id=? AND ts >= ? ORDER BY ts DESC LIMIT 500').all(id, now - DAY) as StationDetail['events'];
-  return { station, samples, ipHistory, outages, events };
+  const linkHistory = (db.prepare('SELECT from_ts f, to_ts t, mode, ssid, reason FROM link_history WHERE station_id=? ORDER BY from_ts DESC LIMIT 200').all(id) as
+    { f: number; t: number | null; mode: LinkMode; ssid: string | null; reason: string | null }[])
+    .map((r) => ({ from: r.f, to: r.t, mode: r.mode, ssid: r.ssid, reason: r.reason }));
+  return { station, samples, ipHistory, outages, events, linkHistory };
 }

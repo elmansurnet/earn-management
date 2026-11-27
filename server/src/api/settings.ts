@@ -16,6 +16,7 @@ export const SettingsPatchSchema = z.object({
   telegram_chat_id: nullableStr(64).optional(),
   enroll_token: z.string().min(16).max(256).nullable().optional(),
   idle_threshold_min: z.number().int().min(5).max(1440).optional(),
+  notify_backup_wifi: z.boolean().optional(),
   auto_repair_global: z.boolean().optional(),
   auto_repair_kill_switch: z.boolean().optional(),
   auto_repair_groups: z.array(z.string().trim().min(1).max(64)).max(200).optional(),
@@ -72,6 +73,9 @@ export class SettingsService {
   }
   idleThresholdMs(): number { return this.idleThresholdMin() * 60_000; }
 
+  /** Telegram notice for backup Wi-Fi switches; on unless explicitly turned off. */
+  notifyBackupWifi(): boolean { return this.raw('notify_backup_wifi') !== '0'; }
+
   killSwitch(): boolean { return this.bool('auto_repair_kill_switch'); }
 
   private groups(): string[] {
@@ -105,6 +109,7 @@ export class SettingsService {
       telegram_chat_id: this.raw('telegram_chat_id'),
       enroll_token_set: this.raw('enroll_token') !== null,
       idle_threshold_min: this.idleThresholdMin(),
+      notify_backup_wifi: this.notifyBackupWifi(),
       auto_repair_global: this.bool('auto_repair_global'),
       auto_repair_kill_switch: this.killSwitch(),
       auto_repair_groups: this.groups(),
@@ -136,6 +141,7 @@ export class SettingsService {
         changed.push('enroll_token');
       }
       if (p.idle_threshold_min !== undefined) { this.put('idle_threshold_min', String(p.idle_threshold_min)); changed.push('idle_threshold_min'); }
+      if (p.notify_backup_wifi !== undefined) { this.put('notify_backup_wifi', p.notify_backup_wifi ? '1' : '0'); changed.push('notify_backup_wifi'); }
       for (const k of ['auto_repair_global', 'auto_repair_kill_switch'] as const) {
         if (p[k] !== undefined) { this.put(k, p[k] ? '1' : '0'); changed.push(k); }
       }

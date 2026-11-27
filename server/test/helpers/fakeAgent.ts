@@ -3,6 +3,7 @@ import { WebSocket } from 'ws';
 export interface SampleOpts {
   ts?: number; cpu_pct?: number; temp_c?: number | null; uptime_s?: number; local_ip?: string;
   public_ip?: string | null; earnapp_active?: boolean; earnapp_since_s?: number | null;
+  link?: unknown;
 }
 
 /** Deterministic polling helper: real short sleeps, bounded by a monotonic clock (Date may be faked). */
@@ -50,6 +51,7 @@ export class FakeAgent {
       t: 'sample', ts: s.ts ?? Date.now(), cpu_pct: s.cpu_pct ?? 10, temp_c: s.temp_c ?? 40, uptime_s: s.uptime_s ?? 5000,
       local_ip: s.local_ip ?? '192.168.1.10', public_ip: s.public_ip ?? null,
       earnapp_active: s.earnapp_active ?? true, earnapp_since_s: s.earnapp_since_s ?? 3600,
+      ...(s.link === undefined ? {} : { link: s.link }),
     });
   }
 
