@@ -229,7 +229,7 @@ describe('fix round 1: graceful shutdown', () => {
   it('resolves within 2 s while a WebSocket client is connected', async () => {
     const srv = createServer({
       passwordHash: 'scrypt$16384$8$1$aa$bb', totpSecret: 'JBSWY3DPEHPK3PXP', appSecret: KEY, dbPath: ':memory:',
-      port: 0, host: '127.0.0.1', cookieSecure: false, trustProxy: false, trustProxyHops: 1, webDist: null,
+      port: 0, host: '127.0.0.1', cookieSecure: false, trustProxy: false, trustProxyHops: 1, webDist: null, loginAllowlist: [],
     }, { logger: false, log: () => {} });
     await srv.listen();
     const port = (srv.app.server.address() as AddressInfo).port;

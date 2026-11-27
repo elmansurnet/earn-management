@@ -44,3 +44,17 @@ describe('loadConfig: proxy hops', () => {
     expect(() => loadConfig({ ...ok, TRUST_PROXY: '1', TRUST_PROXY_HOPS: '0' })).toThrow(/TRUST_PROXY_HOPS/);
   });
 });
+
+describe('loadConfig: fix round 2', () => {
+  it('TRUST_PROXY_HOPS is only validated when TRUST_PROXY is on', () => {
+    expect(() => loadConfig({ ...ok, TRUST_PROXY_HOPS: 'garbage' })).not.toThrow();
+    expect(() => loadConfig({ ...ok, TRUST_PROXY: '1', TRUST_PROXY_HOPS: 'garbage' })).toThrow(/TRUST_PROXY_HOPS/);
+  });
+  it('LOGIN_ALLOWLIST_CIDRS parses IPv4 CIDRs (default empty) and rejects garbage', () => {
+    expect(loadConfig(ok).loginAllowlist).toEqual([]);
+    expect(loadConfig({ ...ok, LOGIN_ALLOWLIST_CIDRS: '100.64.0.0/10, 192.168.1.5' }).loginAllowlist).toEqual(['100.64.0.0/10', '192.168.1.5/32']);
+    for (const bad of ['10.0.0.0/33', '300.1.1.1/8', 'abc', '10.0.0/8']) {
+      expect(() => loadConfig({ ...ok, LOGIN_ALLOWLIST_CIDRS: bad }), bad).toThrow(/LOGIN_ALLOWLIST_CIDRS/);
+    }
+  });
+});

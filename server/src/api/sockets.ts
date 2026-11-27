@@ -12,6 +12,7 @@ import type { LiveHub } from './live.js';
 import type { Overview } from './types.js';
 
 export const SESSION_COOKIE = 'sid';
+export const AGENT_PATH = '/agent';
 const STATION_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 export interface SocketDeps {
@@ -58,9 +59,8 @@ function route(path: string): Route | null {
   if (path === '/live') return { kind: 'live' };
   const m = /^\/(terminal|breakglass)\/([^/]+)$/.exec(path);
   if (!m) return null;
-  let station: string;
-  try { station = decodeURIComponent(m[2]!); } catch { return null; }
-  return { kind: m[1] as 'terminal' | 'breakglass', station };
+  // No decoding: exactly one spelling per route.
+  return { kind: m[1] as 'terminal' | 'breakglass', station: m[2]! };
 }
 
 /** Text frames carry JSON control messages: {t:'resize',cols,rows} or {t:'data',data}. Binary frames are raw input. */
@@ -93,9 +93,13 @@ export function attachBrowserSockets(server: http.Server, d: SocketDeps): WebSoc
   const stationId = d.db.prepare('SELECT id FROM stations WHERE name=?');
 
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url ?? '/', 'http://x');
-    if (url.pathname === '/agent') return; // agent ingest
-    const r = route(url.pathname);
+    // Raw path, never normalized (`/x/../agent` is not `/agent`); must match ingest's check exactly.
+    const raw = req.url ?? '';
+    const q = raw.indexOf('?');
+    const path = q < 0 ? raw : raw.slice(0, q);
+    const query = new URLSearchParams(q < 0 ? '' : raw.slice(q + 1));
+    if (path === AGENT_PATH) return; // claimed by the agent ingest handler
+    const r = route(path);
     if (!r) return refuse(socket, 404);
     const sid = parseCookies(req.headers.cookie)[SESSION_COOKIE];
     if (!sid || !d.sessions.get(sid)) return refuse(socket, 401);
@@ -115,7 +119,7 @@ export function attachBrowserSockets(server: http.Server, d: SocketDeps): WebSoc
         ws.close(4401, 'session expired');
         return false;
       };
-      if (r.kind === 'terminal') onTerminal(ws, r.station, id!, url, alive);
+      if (r.kind === 'terminal') onTerminal(ws, r.station, id!, query, alive);
       else onBreakGlass(ws, r.station, alive);
     });
   });
@@ -125,10 +129,10 @@ export function attachBrowserSockets(server: http.Server, d: SocketDeps): WebSoc
     try { ws.send(JSON.stringify({ type: 'overview', data: d.overview() })); } catch { ws.close(1011, 'overview failed'); }
   }
 
-  function onTerminal(ws: WebSocket, station: string, id: number, url: URL, alive: () => boolean): void {
+  function onTerminal(ws: WebSocket, station: string, id: number, query: URLSearchParams, alive: () => boolean): void {
     let t;
     try {
-      t = bridge.open(station, dims(url.searchParams.get('cols'), 80), dims(url.searchParams.get('rows'), 24));
+      t = bridge.open(station, dims(query.get('cols'), 80), dims(query.get('rows'), 24));
     } catch (e) {
       ws.send(`terminal not available: ${(e as Error).message}`);
       ws.close(1011, 'unavailable');
@@ -180,8 +184,20 @@ export function attachBrowserSockets(server: http.Server, d: SocketDeps): WebSoc
   return wss;
 }
 
-/** Terminates every browser socket (used on shutdown; upgraded sockets would keep the HTTP server open). */
-export function closeSockets(wss: WebSocketServer): void {
-  for (const ws of wss.clients) ws.terminate();
+/**
+ * Terminates every client of `wss` and resolves once their 'close' handlers have run (capped at
+ * `capMs`), so handlers that still write (audit) run before the DB is closed. Used on shutdown:
+ * upgraded sockets are not tracked by the HTTP server and would keep it open.
+ */
+export function closeSockets(wss: WebSocketServer, capMs = 1000): Promise<void> {
+  const clients = [...wss.clients];
+  const closed = clients.map((ws) => new Promise<void>((r) => {
+    if (ws.readyState === ws.CLOSED) return r();
+    ws.once('close', () => r());
+  }));
+  for (const ws of clients) ws.terminate();
   wss.close();
+  let timer: NodeJS.Timeout | undefined;
+  const cap = new Promise<void>((r) => { timer = setTimeout(r, capMs); });
+  return Promise.race([Promise.all(closed).then(() => {}), cap]).finally(() => clearTimeout(timer));
 }

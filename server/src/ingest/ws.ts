@@ -36,7 +36,7 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
 
   server.on('upgrade', (req, socket, head) => {
     const path = (req.url ?? '').split('?')[0];
-    if (path !== '/agent') return; // other handlers may take it
+    if (path !== '/agent') return; // raw path, same exact check as the browser-socket dispatcher (which 404s the rest)
     wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws));
   });
 

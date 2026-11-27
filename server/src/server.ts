@@ -16,6 +16,7 @@ import { LoginLimiter } from './auth/limiter.js';
 import { buildApp } from './api/routes.js';
 import { SettingsService } from './api/settings.js';
 import { LiveHub } from './api/live.js';
+import { closeSockets } from './api/sockets.js';
 import { buildOverview, type RuntimeState } from './api/overview.js';
 import { rollupAndPrune } from './retention.js';
 import { SwitchingProvider, StatusTracker, makeRepairRun, scheduleDaily, serialize, telegramSender } from './wiring.js';
@@ -86,14 +87,12 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
     stationSend: sendToStation,
     cookieSecure: cfg.cookieSecure,
     trustProxy: cfg.trustProxy ? cfg.trustProxyHops : false,
+    loginAllowlist: cfg.loginAllowlist,
     staticDir: cfg.webDist ?? join(here, '..', '..', 'web', 'dist'),
     logger: opts.logger ?? true,
   });
   const ingest = attachIngest(app.server, db, bus);
-  app.addHook('preClose', async () => {
-    for (const ws of ingest.clients) ws.terminate();
-    ingest.close();
-  });
+  app.addHook('preClose', async () => { await closeSockets(ingest); });
 
   const retention = () => { try { rollupAndPrune(db, Date.now()); } catch (e) { log('retention failed', e); } };
   retention();

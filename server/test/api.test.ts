@@ -490,3 +490,17 @@ describe('fix round 1: websocket odd paths', () => {
     }
   });
 });
+
+describe('fix round 2: login allowlist', () => {
+  it('allowlisted client IPs are exempt from the global cap only', async () => {
+    const { app } = setup({ trustProxy: 1, globalLimiter: new LoginLimiter(3, 900_000), loginAllowlist: ['100.64.0.0/10'] });
+    const attempt = (ip: string, password = 'nope') => app.inject({
+      method: 'POST', url: '/api/login', headers: { 'x-forwarded-for': ip }, payload: { password, totp: authenticator.generate(SECRET) },
+    });
+    for (let i = 0; i < 3; i++) expect((await attempt(`9.9.9.${i}`)).statusCode).toBe(401);
+    expect((await attempt('8.8.8.8')).statusCode).toBe(429); // global cap hit
+    for (let i = 0; i < 5; i++) expect((await attempt('100.64.1.2')).statusCode).toBe(401); // not blocked by the global cap
+    expect((await attempt('100.64.1.2', 'pw')).statusCode).toBe(429); // still per-IP capped
+    expect((await attempt('100.100.0.1', 'pw')).statusCode).toBe(200);
+  });
+});

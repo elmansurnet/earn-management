@@ -11,6 +11,7 @@ import type { CmdResult, Cmd } from '../protocol.js';
 import { writeAudit, type Audit } from '../audit.js';
 import type { SessionStore } from '../auth/session.js';
 import { LoginLimiter } from '../auth/limiter.js';
+import { cidrMatcher } from '../config.js';
 import { SESSION_TTL_MS } from '../auth/session.js';
 import { verifyPassword } from '../auth/password.js';
 import { totpMatchStep, TotpReplayGuard } from '../auth/totp.js';
@@ -32,6 +33,8 @@ export interface AppDeps {
   limiter: LoginLimiter;
   /** Cap on login failures across all IPs (key '*'); default 20 per 15 min. */
   globalLimiter?: LoginLimiter;
+  /** IPv4 CIDRs whose client IPs are exempt from the global cap (still per-IP limited). */
+  loginAllowlist?: string[];
   auth: { passwordHash: string; totpSecret: string };
   /** Dispatcher transport: send one cmd to a station and await its result (createSender). */
   send: (station: string, cmd: Cmd) => Promise<CmdResult>;
@@ -85,6 +88,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registered.set(app, routes);
   app.addHook('onRoute', (r) => { for (const m of [r.method].flat()) routes.push({ method: m, url: r.url }); });
   const globalLimiter = deps.globalLimiter ?? new LoginLimiter(20, 15 * 60_000);
+  const allowlisted = cidrMatcher(deps.loginAllowlist ?? []);
   const audit = (a: Audit) => writeAudit(deps.db, a);
   const getSetting = deps.db.prepare('SELECT value FROM settings WHERE key=?');
   const putSetting = deps.db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
@@ -105,11 +109,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const ip = req.ip;
     const body = LoginBody.safeParse(req.body);
     if (!body.success) return bad(reply, 'password and totp required');
-    if (globalLimiter.blocked('*') || !deps.limiter.attempt(ip)) return reply.code(429).send({ error: 'too many attempts, try again later' });
+    const global = !allowlisted(ip);
+    if ((global && globalLimiter.blocked('*')) || !deps.limiter.attempt(ip)) return reply.code(429).send({ error: 'too many attempts, try again later' });
     const pwOk = await verifyPassword(body.data.password, deps.auth.passwordHash);
     const step = totpMatchStep(deps.auth.totpSecret, body.data.totp);
     if (!pwOk || step === null || !totpGuard.accept(step)) {
-      globalLimiter.attempt('*');
+      if (global) globalLimiter.attempt('*');
       audit({ action: 'login_failed', detail: { ip } });
       return reply.code(401).send({ error: 'invalid credentials' });
     }
@@ -239,7 +244,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   // Upgraded sockets are not tracked by the HTTP server; without this app.close() never resolves.
-  app.addHook('preClose', async () => { deps.live.closeAll(); closeSockets(browserSockets); });
+  app.addHook('preClose', async () => {
+    deps.live.closeAll();
+    await closeSockets(browserSockets);
+    app.server.closeAllConnections();
+  });
 
   return app;
 }
