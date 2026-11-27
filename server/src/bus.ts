@@ -8,6 +8,7 @@ export interface BusEvents {
   pty_data: [stationId: number, msg: PtyData];
   station_connected: [stationId: number];
   station_disconnected: [stationId: number];
+  poll: [info: { ts: number; mapped: number; unmapped: number; unmappedTitles: string[] }];
 }
 
 export class Bus extends EventEmitter<BusEvents> {}

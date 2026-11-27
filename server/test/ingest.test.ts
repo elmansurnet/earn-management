@@ -112,6 +112,24 @@ describe('ingest', () => {
     expect(e[0].ts).toBe(t0 - 3_600_000);
   });
 
+  it('records ip_history on public_ip change; null public_ip neither closes nor opens', async () => {
+    const ws = await connect();
+    ws.send(hello('good', 'u'));
+    await wait(100);
+    const t0 = Date.now() - 600_000;
+    ws.send(smp(t0, { public_ip: '1.1.1.1' }));
+    ws.send(smp(t0 + 1000, { public_ip: '1.1.1.1' }));
+    ws.send(smp(t0 + 2000, { public_ip: null }));
+    ws.send(smp(t0 + 3000, { public_ip: '1.1.1.1' }));
+    ws.send(smp(t0 + 4000, { public_ip: '2.2.2.2' }));
+    await wait(200);
+    const rows = db.prepare('SELECT ip, from_ts, to_ts FROM ip_history ORDER BY from_ts').all() as any[];
+    expect(rows).toEqual([
+      { ip: '1.1.1.1', from_ts: t0, to_ts: t0 + 4000 },
+      { ip: '2.2.2.2', from_ts: t0 + 4000, to_ts: null },
+    ]);
+  });
+
   it('falls back to receive time for ts older than 7 days or >5 min in future', async () => {
     const ws = await connect();
     ws.send(hello('good', 'u'));

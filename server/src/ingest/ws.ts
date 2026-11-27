@@ -36,6 +36,9 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
   const insSample = db.prepare(
     `INSERT OR REPLACE INTO samples(station_id, ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active, earnapp_since_s)
      VALUES (?,?,?,?,?,?,?,?,?)`);
+  const openIp = db.prepare('SELECT rowid AS id, ip FROM ip_history WHERE station_id = ? AND to_ts IS NULL ORDER BY from_ts DESC LIMIT 1');
+  const closeIp = db.prepare('UPDATE ip_history SET to_ts = ? WHERE rowid = ?');
+  const insIp = db.prepare('INSERT INTO ip_history(station_id, ip, from_ts) VALUES (?,?,?)');
   const insEvent = db.prepare('INSERT INTO events(station_id, ts, kind, detail) VALUES (?,?,?,?)');
 
   function authenticate(h: Hello): number | null {
@@ -88,11 +91,20 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
             if (row?.id === stationId) updUuid.run(msg.earnapp_uuid, stationId);
           }
           break;
-        case 'sample':
-          insSample.run(stationId, resolveTs(msg.ts, now), msg.cpu_pct, msg.temp_c, msg.uptime_s, msg.local_ip, msg.public_ip,
+        case 'sample': {
+          const sts = resolveTs(msg.ts, now);
+          insSample.run(stationId, sts, msg.cpu_pct, msg.temp_c, msg.uptime_s, msg.local_ip, msg.public_ip,
             msg.earnapp_active ? 1 : 0, msg.earnapp_since_s);
+          if (msg.public_ip) {
+            const cur = openIp.get(stationId) as { id: number; ip: string } | undefined;
+            if (!cur || cur.ip !== msg.public_ip) {
+              if (cur) closeIp.run(sts, cur.id);
+              insIp.run(stationId, msg.public_ip, sts);
+            }
+          }
           bus.emit('sample', stationId, msg);
           break;
+        }
         case 'event':
           insEvent.run(stationId, resolveTs(msg.ts, now), msg.kind, msg.detail);
           bus.emit('agent_event', stationId, msg);
