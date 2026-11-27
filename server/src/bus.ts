@@ -1,0 +1,13 @@
+import { EventEmitter } from 'node:events';
+import type { Sample, AgentEvent, CmdResult, PtyData } from './protocol.js';
+
+export interface BusEvents {
+  sample: [stationId: number, sample: Sample];
+  agent_event: [stationId: number, event: AgentEvent];
+  cmd_result: [stationId: number, result: CmdResult];
+  pty_data: [stationId: number, msg: PtyData];
+  station_connected: [stationId: number];
+  station_disconnected: [stationId: number];
+}
+
+export class Bus extends EventEmitter<BusEvents> {}
