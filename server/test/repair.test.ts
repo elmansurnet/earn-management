@@ -11,18 +11,20 @@ function mk(over: Partial<{ auto: boolean; kill: boolean; mass: boolean; fail: b
   const notes: string[] = [];
   const timers: { at: number; res: () => void }[] = [];
   const run = vi.fn(async (s: string, p: string) => { calls.push(`${s}:${p}`); if (st.fail) throw new Error('boom'); });
-  const sleep = (ms: number) => new Promise<void>((res) => { timers.push({ at: st.t + ms, res }); });
+  const signals: AbortSignal[] = [];
+  const logs: string[] = [];
+  const sleep = (ms: number, sig?: AbortSignal) => new Promise<void>((res) => { if (sig) signals.push(sig); timers.push({ at: st.t + ms, res }); });
   const adv = async (ms: number) => {
     st.t += ms;
     for (const x of timers.filter((x) => x.at <= st.t)) { timers.splice(timers.indexOf(x), 1); x.res(); }
     await new Promise((r) => setImmediate(r));
   };
   const c = new RepairController({
-    run, now: () => st.t, sleep, db, log: () => {},
+    run, now: () => st.t, sleep, db, log: (m: string) => { logs.push(m); },
     isAuto: () => st.auto, killSwitch: () => st.kill, massOutage: () => st.mass,
     notify: (s, m) => notes.push(`${s}:${m}`),
   });
-  return { c, st, calls, notes, run, adv, db, mkAgain: () => mk(over, db) };
+  return { c, st, calls, notes, run, adv, db, logs, signals, mkAgain: () => mk(over, db) };
 }
 
 describe('RepairController', () => {
@@ -116,5 +118,119 @@ describe('RepairController', () => {
     await adv(5 * MIN);
     await c.whenIdle('a');
     expect(calls).toEqual(['a:restart_earnapp', 'a:reboot']);
+  });
+
+  async function attempt(m: ReturnType<typeof mk>, gap = 10 * MIN) {
+    const r = await m.c.onDisconnected('a', 'unknown');
+    await m.adv(5 * MIN);
+    await m.c.whenIdle('a');
+    await m.adv(gap - 5 * MIN);
+    return r;
+  }
+
+  describe('boundaries', () => {
+    it('recovery at 4:59 cancels reboot', async () => {
+      const { c, calls, adv } = mk();
+      await c.onDisconnected('a', 'unknown');
+      await adv(5 * MIN - 1000);
+      c.onRecovered('a');
+      await adv(10 * MIN);
+      await c.whenIdle('a');
+      expect(calls).toEqual(['a:restart_earnapp']);
+    });
+    it('reboot fires at exactly 5:00, not before', async () => {
+      const { c, calls, adv } = mk();
+      await c.onDisconnected('a', 'unknown');
+      await adv(5 * MIN - 1000);
+      expect(calls).toEqual(['a:restart_earnapp']);
+      await adv(1000);
+      await c.whenIdle('a');
+      expect(calls).toEqual(['a:restart_earnapp', 'a:reboot']);
+    });
+    it('cooldown: 9:59 skipped, 10:00 started', async () => {
+      const m = mk();
+      await m.c.onDisconnected('a', 'unknown');
+      m.c.onRecovered('a');
+      await m.c.whenIdle('a');
+      await m.adv(10 * MIN - 1000);
+      expect(await m.c.onDisconnected('a', 'unknown')).toBe('skipped');
+      await m.adv(1000);
+      expect(await m.c.onDisconnected('a', 'unknown')).toBe('started');
+    });
+    it('24h window: 23:59 after first attempt exhausted, 24:00 started', async () => {
+      const m = mk();
+      const t0 = m.st.t;
+      for (let i = 0; i < 3; i++) expect(await attempt(m)).toBe('started');
+      m.st.t = t0 + 24 * H - 1000;
+      expect(await m.c.onDisconnected('a', 'unknown')).toBe('exhausted');
+      m.st.t = t0 + 24 * H;
+      expect(await m.c.onDisconnected('a', 'unknown')).toBe('started');
+    });
+  });
+
+  describe('attempt budget', () => {
+    it('held, kill switch, isAuto false do not consume budget', async () => {
+      const m = mk();
+      for (let i = 0; i < 5; i++) {
+        m.st.mass = true; expect(await m.c.onDisconnected('a', 'unknown')).toBe('held'); m.st.mass = false;
+        expect(await m.c.onDisconnected('a', 'dns_fail')).toBe('held');
+        m.st.kill = true; expect(await m.c.onDisconnected('a', 'unknown')).toBe('skipped'); m.st.kill = false;
+        m.st.auto = false; expect(await m.c.onDisconnected('a', 'unknown')).toBe('skipped'); m.st.auto = true;
+      }
+      for (let i = 0; i < 3; i++) expect(await attempt(m)).toBe('started');
+      expect(await m.c.onDisconnected('a', 'unknown')).toBe('exhausted');
+    });
+    it('manualRepair does not consume the budget', async () => {
+      const m = mk();
+      for (let i = 0; i < 4; i++) {
+        const p = m.c.manualRepair('a');
+        await m.adv(0);
+        await m.adv(5 * MIN);
+        await p;
+      }
+      for (let i = 0; i < 3; i++) expect(await attempt(m)).toBe('started');
+      expect(await m.c.onDisconnected('a', 'unknown')).toBe('exhausted');
+    });
+    it('exhausted wins over cooldown', async () => {
+      const m = mk();
+      for (let i = 0; i < 3; i++) await attempt(m);
+      m.st.t -= 5 * MIN; // inside the cooldown of the 3rd attempt
+      expect(await m.c.onDisconnected('a', 'unknown')).toBe('exhausted');
+    });
+  });
+
+  describe('guard release', () => {
+    it('released after restart rejection', async () => {
+      const m = mk({ fail: true });
+      await m.c.onDisconnected('a', 'unknown');
+      await m.adv(5 * MIN);
+      await m.c.whenIdle('a');
+      await m.adv(10 * MIN);
+      m.st.fail = false;
+      expect(await m.c.onDisconnected('a', 'unknown')).toBe('started');
+    });
+    it('not stuck after exhausted', async () => {
+      const m = mk();
+      for (let i = 0; i < 3; i++) await attempt(m);
+      expect(await m.c.onDisconnected('a', 'unknown')).toBe('exhausted');
+      await m.adv(24 * H);
+      expect(await m.c.onDisconnected('a', 'unknown')).toBe('started');
+    });
+  });
+
+  it('recovery aborts the wait signal so the timer is cleared', async () => {
+    const m = mk();
+    await m.c.onDisconnected('a', 'unknown');
+    expect(m.signals).toHaveLength(1);
+    expect(m.signals[0].aborted).toBe(false);
+    m.c.onRecovered('a');
+    expect(m.signals[0].aborted).toBe(true);
+  });
+
+  it('corrupt attempts JSON is treated as empty with a single log line', async () => {
+    const m = mk();
+    m.db.prepare('INSERT INTO settings(key, value) VALUES(?, ?)').run('repair_attempts:a', '{not json');
+    await expect(m.c.onDisconnected('a', 'unknown')).resolves.toBe('started');
+    expect(m.logs).toHaveLength(1);
   });
 });

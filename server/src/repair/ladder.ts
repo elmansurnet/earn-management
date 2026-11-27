@@ -16,19 +16,22 @@ export interface RepairOpts {
   killSwitch: () => boolean;
   massOutage: () => boolean;
   db: Database.Database;
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   notify?: (station: string, message: string) => void;
   log?: (msg: string) => void;
 }
 
-interface Active { cancelled: boolean; wake: () => void; done: Promise<void> }
+interface Active { cancelled: boolean; ac: AbortController; wake: () => void; done: Promise<void> }
 
 export class RepairController {
   private active = new Map<string, Active>();
-  private sleep: (ms: number) => Promise<void>;
+  private sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
 
   constructor(private o: RepairOpts) {
-    this.sleep = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.sleep = o.sleep ?? ((ms, signal) => new Promise<void>((r) => {
+      const t = setTimeout(r, ms);
+      signal?.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true });
+    }));
   }
 
   private log(msg: string): void {
@@ -47,10 +50,13 @@ export class RepairController {
       const row = this.o.db.prepare('SELECT value FROM settings WHERE key = ?').get(this.key(station)) as { value: string } | undefined;
       const arr = row ? (JSON.parse(row.value) as unknown) : [];
       return Array.isArray(arr) ? arr.filter((x): x is number => typeof x === 'number' && x > cutoff) : [];
-    } catch { return []; }
+    } catch (e) {
+      this.log(`repair: corrupt attempts for ${station}, treating as empty: ${(e as Error).message}`);
+      return [];
+    }
   }
-  private recordAttempt(station: string): void {
-    const arr = [...this.attempts(station), this.o.now()];
+  private recordAttempt(station: string, prior: number[]): void {
+    const arr = [...prior, this.o.now()];
     try {
       this.o.db.prepare('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
         .run(this.key(station), JSON.stringify(arr));
@@ -69,7 +75,7 @@ export class RepairController {
         return 'exhausted';
       }
       if (att.length && this.o.now() - Math.max(...att) < COOLDOWN_MS) return 'skipped';
-      this.recordAttempt(station);
+      this.recordAttempt(station, att);
       await this.start(station);
       return 'started';
     } catch (e) {
@@ -80,7 +86,7 @@ export class RepairController {
 
   onRecovered(station: string): void {
     const a = this.active.get(station);
-    if (a) { a.cancelled = true; a.wake(); }
+    if (a) { a.cancelled = true; a.ac.abort(); a.wake(); }
   }
 
   /**
@@ -107,7 +113,7 @@ export class RepairController {
   /** Runs the restart step, then continues the rest of the ladder in background. */
   private async start(station: string): Promise<void> {
     let finish!: () => void;
-    const a: Active = { cancelled: false, wake: () => {}, done: new Promise<void>((r) => { finish = r; }) };
+    const a: Active = { cancelled: false, ac: new AbortController(), wake: () => {}, done: new Promise<void>((r) => { finish = r; }) };
     this.active.set(station, a);
     try {
       await this.step(station, 'restart_earnapp');
@@ -132,7 +138,7 @@ export class RepairController {
     try {
       const cancelled = new Promise<void>((r) => { a.wake = r; });
       if (a.cancelled) return;
-      await Promise.race([this.sleep(WAIT_MS), cancelled]);
+      await Promise.race([this.sleep(WAIT_MS, a.ac.signal), cancelled]);
       if (a.cancelled) return;
       await this.step(station, 'reboot');
       this.notify(station, `${station}: restart EarnApp dan reboot sudah dicoba tetapi belum pulih`);
