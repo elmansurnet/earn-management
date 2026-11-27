@@ -58,13 +58,18 @@ describe('ManualCookieProvider', () => {
   });
 });
 
-function fakePage(result: { status: number; body?: unknown }, url = 'https://earnapp.com/dashboard') {
+function fakePage(result: { status: number; body?: unknown } | Error, url = 'https://earnapp.com/dashboard') {
   const calls: unknown[] = [];
+  const disposed = { n: 0 };
   return {
     calls,
-    page: {
-      url: () => url,
-      evaluate: async (_fn: unknown, arg: unknown) => { calls.push(arg); return result; },
+    disposed,
+    handle: {
+      dispose: async () => { disposed.n++; },
+      page: {
+        url: () => url,
+      evaluate: async (_fn: unknown, arg: unknown) => { calls.push(arg); if (result instanceof Error) throw result; return result; },
+      },
     },
   };
 }
@@ -72,27 +77,69 @@ function fakePage(result: { status: number; body?: unknown }, url = 'https://ear
 describe('ChromeCdpProvider', () => {
   it('fetches inside page and returns devices', async () => {
     const f = fakePage({ status: 200, body: [DEV(1), DEV(2)] });
-    const p = new ChromeCdpProvider('http://localhost:9222', async () => f.page);
+    const p = new ChromeCdpProvider('http://localhost:9222', async () => f.handle);
     expect(await p.fetchDevices()).toHaveLength(2);
     expect(f.calls[0]).toBe('/dashboard/api/devices?appid=earnapp&version=1.694.28');
     expect(await p.health()).toBe('valid');
   });
   it('login page url -> expired', async () => {
     const f = fakePage({ status: 200, body: [] }, 'https://accounts.google.com/signin');
-    const p = new ChromeCdpProvider('x', async () => f.page);
+    const p = new ChromeCdpProvider('x', async () => f.handle);
     expect(await p.health()).toBe('expired');
     await expect(p.fetchDevices()).rejects.toBeInstanceOf(SessionExpiredError);
   });
   it('401 -> expired', async () => {
-    const p = new ChromeCdpProvider('x', async () => fakePage({ status: 401 }).page);
+    const p = new ChromeCdpProvider('x', async () => fakePage({ status: 401 }).handle);
     expect(await p.health()).toBe('expired');
   });
   it('500 -> error', async () => {
-    const p = new ChromeCdpProvider('x', async () => fakePage({ status: 500 }).page);
+    const p = new ChromeCdpProvider('x', async () => fakePage({ status: 500 }).handle);
     expect(await p.health()).toBe('error');
   });
   it('factory failure -> error', async () => {
     const p = new ChromeCdpProvider('x', async () => { throw new Error('no chrome'); });
+    expect(await p.health()).toBe('error');
+  });
+  it('dispose called on success and on error', async () => {
+    const ok = fakePage({ status: 200, body: [DEV(1)] });
+    await new ChromeCdpProvider('x', async () => ok.handle).fetchDevices();
+    expect(ok.disposed.n).toBe(1);
+    const bad = fakePage(new Error('boom'));
+    await expect(new ChromeCdpProvider('x', async () => bad.handle).fetchDevices()).rejects.toThrow('boom');
+    expect(bad.disposed.n).toBe(1);
+    const exp = fakePage({ status: 401 });
+    await expect(new ChromeCdpProvider('x', async () => exp.handle).fetchDevices()).rejects.toBeInstanceOf(SessionExpiredError);
+    expect(exp.disposed.n).toBe(1);
+  });
+  it('hung factory -> timeout error, not expired', async () => {
+    const p = new ChromeCdpProvider('x', () => new Promise(() => {}), { timeoutMs: 50 });
+    const err = await p.fetchDevices().catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(SessionExpiredError);
+    expect(await p.health()).toBe('error');
+  });
+  it.each([[[{}]], [[null]], [{ devices: [] }]])('invalid payload %j -> error', async (body) => {
+    const f = fakePage({ status: 200, body });
+    const p = new ChromeCdpProvider('x', async () => f.handle);
+    await expect(p.fetchDevices()).rejects.toThrow('unexpected dashboard payload');
+    expect(await p.health()).toBe('error');
+  });
+});
+
+describe('ManualCookieProvider robustness', () => {
+  it('stalled server -> timeout error, health error', async () => {
+    const base = await start(() => { /* never respond */ });
+    const p = new ManualCookieProvider(() => 'a=b', base, { timeoutMs: 100 });
+    const err = await p.fetchDevices().catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(SessionExpiredError);
+    expect(await p.health()).toBe('error');
+    server.closeAllConnections();
+  });
+  it.each([[[{}]], [[null]], [{ devices: [] }]])('invalid payload %j -> error', async (body) => {
+    const base = await start((_q, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); });
+    const p = new ManualCookieProvider(() => 'a=b', base);
+    await expect(p.fetchDevices()).rejects.toThrow('unexpected dashboard payload');
     expect(await p.health()).toBe('error');
   });
 });

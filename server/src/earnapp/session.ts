@@ -1,4 +1,5 @@
 import { chromium } from 'playwright-core';
+import { z } from 'zod';
 
 export type EarnappDevice = {
   uuid: string; title: string; rate: number; earned: number; earned_total: number;
@@ -17,9 +18,18 @@ export class SessionExpiredError extends Error {
 const DEVICES_PATH = '/dashboard/api/devices?appid=earnapp&version=1.694.28';
 const DEFAULT_BASE = 'https://earnapp.com';
 
+const DeviceSchema = z.object({
+  uuid: z.string(), title: z.string(), rate: z.number(), earned: z.number(),
+  earned_total: z.number(), country: z.string(), ips: z.array(z.string()),
+  uptime: z.number(), total_uptime: z.number(),
+});
+const DEFAULT_TIMEOUT_MS = 15000;
+export type ProviderOptions = { timeoutMs?: number };
+
 function parseDevices(body: unknown): EarnappDevice[] {
-  if (!Array.isArray(body)) throw new Error('unexpected devices payload');
-  return body as EarnappDevice[];
+  const r = z.array(DeviceSchema).safeParse(body);
+  if (!r.success) throw new Error('unexpected dashboard payload');
+  return r.data as EarnappDevice[];
 }
 
 async function healthOf(p: SessionProvider): Promise<SessionHealth> {
@@ -28,14 +38,28 @@ async function healthOf(p: SessionProvider): Promise<SessionHealth> {
 }
 
 export class ManualCookieProvider implements SessionProvider {
-  constructor(private getCookie: () => string | null, private baseUrl: string = DEFAULT_BASE) {}
+  private timeoutMs: number;
+  constructor(private getCookie: () => string | null, private baseUrl: string = DEFAULT_BASE, opts: ProviderOptions = {}) {
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
 
   async fetchDevices(): Promise<EarnappDevice[]> {
     const cookie = this.getCookie();
     if (!cookie) throw new SessionExpiredError('no cookie configured');
+    try {
+      return await this.doFetch(cookie);
+    } catch (e) {
+      if (e instanceof SessionExpiredError) throw e;
+      if (e instanceof Error && e.name === 'TimeoutError') throw new Error('dashboard request timed out');
+      throw e;
+    }
+  }
+
+  private async doFetch(cookie: string): Promise<EarnappDevice[]> {
     const res = await fetch(this.baseUrl + DEVICES_PATH, {
       headers: { cookie, accept: 'application/json' },
       redirect: 'manual',
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (res.status === 401 || res.status === 403 || (res.status >= 300 && res.status < 400)) {
       throw new SessionExpiredError(`dashboard returned ${res.status}`);
@@ -56,44 +80,78 @@ export type PageLike = {
   evaluate(fn: (path: string) => unknown, arg: string): Promise<unknown>;
   url(): string;
 };
-export type PageFactory = () => Promise<PageLike>;
+export type PageHandle = { page: PageLike; dispose(): Promise<void> | void };
+export type PageFactory = () => Promise<PageHandle>;
 
 type InPageResult = { status: number; body?: unknown };
 
-const LOGIN_HOST = /(^|\.)accounts\.google\.com$|(^|\.)google\.com$/;
+const LOGIN_HOST = /(^|\.)google\.com$/;
 
 export class ChromeCdpProvider implements SessionProvider {
   private pageFactory: PageFactory;
+  private timeoutMs: number;
 
-  constructor(private cdpUrl: string, pageFactory?: PageFactory) {
+  constructor(private cdpUrl: string, pageFactory?: PageFactory, opts: ProviderOptions = {}) {
     this.pageFactory = pageFactory ?? (() => this.defaultPage());
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  private async defaultPage(): Promise<PageLike> {
-    const browser = await chromium.connectOverCDP(this.cdpUrl);
-    const ctx = browser.contexts()[0] ?? (await browser.newContext());
-    const existing = ctx.pages().find((p) => p.url().startsWith(DEFAULT_BASE));
-    const page = existing ?? (await ctx.newPage());
-    if (!existing) await page.goto(DEFAULT_BASE + '/dashboard', { waitUntil: 'domcontentloaded' });
-    return page as unknown as PageLike;
+  private async defaultPage(): Promise<PageHandle> {
+    const browser = await chromium.connectOverCDP(this.cdpUrl, { timeout: this.timeoutMs });
+    let opened: { close(): Promise<void> } | null = null;
+    try {
+      const ctx = browser.contexts()[0] ?? (await browser.newContext());
+      const existing = ctx.pages().find((p) => p.url().startsWith(DEFAULT_BASE));
+      const page = existing ?? (await ctx.newPage());
+      if (!existing) {
+        opened = page;
+        await page.goto(DEFAULT_BASE + '/dashboard', { waitUntil: 'domcontentloaded', timeout: this.timeoutMs });
+      }
+      return {
+        page: page as unknown as PageLike,
+        // browser.close() on a CDP connection only disconnects; Chrome keeps running.
+        dispose: async () => {
+          try { if (opened) await opened.close(); } catch { /* ignore */ }
+          try { await browser.close(); } catch { /* ignore */ }
+        },
+      };
+    } catch (e) {
+      try { if (opened) await opened.close(); } catch { /* ignore */ }
+      try { await browser.close(); } catch { /* ignore */ }
+      throw e;
+    }
+  }
+
+  private async work(): Promise<EarnappDevice[]> {
+    const { page, dispose } = await this.pageFactory();
+    try {
+      const url = page.url();
+      let host = '';
+      try { host = new URL(url).hostname; } catch { /* about:blank etc. */ }
+      if (LOGIN_HOST.test(host) || /\/(login|signin)/i.test(url)) throw new SessionExpiredError('browser is on a login page');
+      // Same-origin fetch inside the page: cookies never leave the browser.
+      const r = (await page.evaluate(async (path: string) => {
+        const res = await fetch(path, { credentials: 'include', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+        const ct = res.headers.get('content-type') ?? '';
+        if (res.status !== 200 || !ct.includes('json')) return { status: res.status === 200 ? 401 : res.status };
+        return { status: 200, body: await res.json() };
+      }, DEVICES_PATH)) as InPageResult;
+      if (r.status === 401 || r.status === 403) throw new SessionExpiredError(`dashboard returned ${r.status}`);
+      if (r.status !== 200) throw new Error(`dashboard error ${r.status}`);
+      return parseDevices(r.body);
+    } finally {
+      try { await dispose(); } catch { /* ignore */ }
+    }
   }
 
   async fetchDevices(): Promise<EarnappDevice[]> {
-    const page = await this.pageFactory();
-    const url = page.url();
-    let host = '';
-    try { host = new URL(url).hostname; } catch { /* about:blank etc. */ }
-    if (LOGIN_HOST.test(host) || /\/(login|signin)/i.test(url)) throw new SessionExpiredError('browser is on a login page');
-    // Same-origin fetch inside the page: cookies never leave the browser.
-    const r = (await page.evaluate(async (path: string) => {
-      const res = await fetch(path, { credentials: 'include', headers: { accept: 'application/json' } });
-      const ct = res.headers.get('content-type') ?? '';
-      if (res.status !== 200 || !ct.includes('json')) return { status: res.status === 200 ? 401 : res.status };
-      return { status: 200, body: await res.json() };
-    }, DEVICES_PATH)) as InPageResult;
-    if (r.status === 401 || r.status === 403) throw new SessionExpiredError(`dashboard returned ${r.status}`);
-    if (r.status !== 200) throw new Error(`dashboard error ${r.status}`);
-    return parseDevices(r.body);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, rej) => {
+      timer = setTimeout(() => rej(new Error('dashboard request timed out')), this.timeoutMs);
+    });
+    const job = this.work();
+    job.catch(() => {}); // avoid unhandled rejection if the timeout wins
+    try { return await Promise.race([job, timeout]); } finally { clearTimeout(timer); }
   }
 
   health(): Promise<SessionHealth> {
