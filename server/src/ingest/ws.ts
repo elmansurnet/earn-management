@@ -19,6 +19,17 @@ function safeEqualHex(a: string, b: string): boolean {
 export const resolveTs = (ts: number, now: number): number =>
   Number.isFinite(ts) && ts >= now - MAX_AGE_MS && ts <= now + MAX_FUTURE_MS ? Math.trunc(ts) : now;
 
+/** Connected, authenticated agent sockets by station name. */
+const connected = new Map<string, WebSocket>();
+
+/** Send a JSON message to a connected station. Returns false when it is not connected. */
+export function sendToStation(station: string, msg: object): boolean {
+  const ws = connected.get(station);
+  if (!ws || ws.readyState !== ws.OPEN) return false;
+  ws.send(JSON.stringify(msg));
+  return true;
+}
+
 export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: { helloTimeoutMs?: number } = {}): void {
   const helloTimeoutMs = opts.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
@@ -56,6 +67,7 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
 
   function onConnection(ws: WebSocket): void {
     let stationId: number | null = null;
+    let stationName: string | null = null;
     const reject = () => ws.close(4401, 'unauthorized');
     const helloTimer = setTimeout(() => { if (stationId === null) reject(); }, helloTimeoutMs);
 
@@ -81,6 +93,8 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
         const id = authenticate(msg);
         if (id === null) return reject();
         stationId = id;
+        stationName = msg.station;
+        connected.set(msg.station, ws);
         bus.emit('station_connected', id);
         return;
       }
@@ -115,7 +129,9 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
       }
     }
 
-    ws.on('close', () => { clearTimeout(helloTimer); if (stationId !== null) bus.emit('station_disconnected', stationId); });
+    ws.on('close', () => {
+      clearTimeout(helloTimer);
+      if (stationName !== null && connected.get(stationName) === ws) connected.delete(stationName); if (stationId !== null) bus.emit('station_disconnected', stationId); });
     ws.on('error', () => ws.terminate());
   }
 }
