@@ -318,3 +318,36 @@ describe('enroll token at rest', () => {
     expect(db.prepare('SELECT COUNT(*) n FROM stations').get()).toEqual({ n: 1 });
   });
 });
+
+describe('final review I7: ts in seconds', () => {
+  it('a plausible Unix-seconds ts is converted to ms (warned once per station, counted); implausible falls back', async () => {
+    const smp = (ts: number) => JSON.stringify({ t: 'sample', ts, cpu_pct: 5, temp_c: 40, uptime_s: 10, local_ip: '10.0.0.2', public_ip: '1.2.3.4', earnapp_active: true, earnapp_since_s: 7 });
+    const evt = (ts: number) => JSON.stringify({ t: 'event', ts, kind: 'dns_fail', detail: 'x' });
+    const logs: string[] = [];
+    const srv = http.createServer();
+    const metrics = { secondsTs: 0 };
+    attachIngest(srv, db, new Bus(), { log: (m) => logs.push(m), metrics });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const ws = new WebSocket(`ws://127.0.0.1:${(srv.address() as AddressInfo).port}/agent`);
+    sockets.push(ws);
+    await new Promise((r) => ws.on('open', r));
+    ws.send(hello('good', 'u'));
+    await wait(100);
+    const sec = Math.floor(Date.now() / 1000) - 3600;
+    ws.send(smp(sec));
+    ws.send(smp(sec + 15));
+    ws.send(evt(sec + 20));
+    ws.send(smp(12345)); // neither ms nor plausible seconds: receive time
+    await wait(200);
+    const ts = (db.prepare('SELECT ts FROM samples ORDER BY ts').all() as any[]).map((r) => r.ts);
+    expect(ts.slice(0, 2)).toEqual([sec * 1000, (sec + 15) * 1000]);
+    expect(ts[2]).toBeGreaterThan(Date.now() - 5000);
+    expect((db.prepare('SELECT ts FROM events').get() as any).ts).toBe((sec + 20) * 1000);
+    expect(logs.filter((l) => /seconds/.test(l))).toHaveLength(1);
+    expect(metrics.secondsTs).toBe(3);
+    ws.terminate();
+    await wait(50);
+    srv.closeAllConnections();
+    await new Promise<void>((r) => srv.close(() => r()));
+  });
+});

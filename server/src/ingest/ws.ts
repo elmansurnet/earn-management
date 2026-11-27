@@ -19,9 +19,18 @@ function safeEqualHex(a: string, b: string): boolean {
   const x = Buffer.from(a), y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }
-/** Keep the agent's own ts (backfill) when plausible, else use server receive time. */
-export const resolveTs = (ts: number, now: number): number =>
-  Number.isFinite(ts) && ts >= now - MAX_AGE_MS && ts <= now + MAX_FUTURE_MS ? Math.trunc(ts) : now;
+const inWindow = (ts: number, now: number) => ts >= now - MAX_AGE_MS && ts <= now + MAX_FUTURE_MS;
+/**
+ * Keep the agent's own ts (epoch MILLISECONDS; backfill) when plausible, else use server receive
+ * time. Liberal acceptance: a value below 1e12 that lands in the window once multiplied by 1000
+ * is an agent sending Unix seconds; it is converted (and reported via `onSeconds`).
+ */
+export const resolveTs = (ts: number, now: number, onSeconds?: () => void): number => {
+  if (!Number.isFinite(ts)) return now;
+  if (inWindow(ts, now)) return Math.trunc(ts);
+  if (ts > 0 && ts < 1e12 && inWindow(ts * 1000, now)) { onSeconds?.(); return Math.trunc(ts * 1000); }
+  return now;
+};
 
 /** Connected, authenticated agent sockets by station name. */
 const connected = new Map<string, WebSocket>();
@@ -34,8 +43,22 @@ export function sendToStation(station: string, msg: object): boolean {
   return true;
 }
 
-export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: { helloTimeoutMs?: number } = {}): WebSocketServer {
+export interface IngestMetrics { /** messages whose ts looked like Unix seconds and was converted */ secondsTs: number }
+
+export function attachIngest(
+  server: http.Server, db: Database, bus: Bus,
+  opts: { helloTimeoutMs?: number; log?: (msg: string) => void; metrics?: IngestMetrics } = {},
+): WebSocketServer {
   const helloTimeoutMs = opts.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
+  const log = opts.log ?? ((m: string) => console.warn(m));
+  const metrics = opts.metrics ?? { secondsTs: 0 };
+  const warnedSeconds = new Set<number>();
+  const secondsTs = (stationId: number, station: string) => () => {
+    metrics.secondsTs++;
+    if (warnedSeconds.has(stationId)) return;
+    warnedSeconds.add(stationId);
+    log(`ingest: station ${station} sends ts in seconds, expected epoch milliseconds (converted; fix the agent)`);
+  };
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
 
   server.on('upgrade', (req, socket, head) => {
@@ -143,7 +166,7 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
           }
           break;
         case 'sample': {
-          const sts = resolveTs(msg.ts, now);
+          const sts = resolveTs(msg.ts, now, secondsTs(stationId, stationName!));
           insSample.run(stationId, sts, msg.cpu_pct, msg.temp_c, msg.uptime_s, msg.local_ip, msg.public_ip,
             msg.earnapp_active ? 1 : 0, msg.earnapp_since_s);
           if (msg.public_ip) {
@@ -157,7 +180,7 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
           break;
         }
         case 'event':
-          insEvent.run(stationId, resolveTs(msg.ts, now), msg.kind, msg.detail);
+          insEvent.run(stationId, resolveTs(msg.ts, now, secondsTs(stationId, stationName!)), msg.kind, msg.detail);
           bus.emit('agent_event', stationId, msg);
           break;
         case 'cmd_result': bus.emit('cmd_result', stationId, msg); break;

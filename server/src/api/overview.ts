@@ -30,6 +30,10 @@ function deltas(snaps: Snap[]): Delta[] {
   return out;
 }
 
+/** Snapshots of the last 7 days (idx_earn_snapshots_ts); sorted per device in JS, so SQLite never scans the whole PK. */
+export const OVERVIEW_SNAPSHOT_SQL = 'SELECT uuid, ts, earned FROM earn_snapshots WHERE ts >= ?';
+const byUuidTs = (a: Snap, b: Snap) => (a.uuid < b.uuid ? -1 : a.uuid > b.uuid ? 1 : a.ts - b.ts);
+
 const localMidnight = (now: number) => { const d = new Date(now); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const round = (n: number) => Math.round(n * 1e6) / 1e6;
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
@@ -55,7 +59,7 @@ export function buildOverview(db: Database, settings: SettingsService, state: Ru
   const session = settings.session();
   const states = loadStationStates(db, now, settings.idleThresholdMs(), session.status === 'valid');
 
-  const snaps = db.prepare('SELECT uuid, ts, earned FROM earn_snapshots WHERE ts >= ? ORDER BY uuid, ts').all(now - 7 * DAY) as Snap[];
+  const snaps = (db.prepare(OVERVIEW_SNAPSHOT_SQL).all(now - 7 * DAY) as Snap[]).sort(byUuidTs);
   const all = deltas(snaps);
   const earned24h = new Map<string, number>();
   let earnedToday = 0;
@@ -118,7 +122,17 @@ export function buildOverview(db: Database, settings: SettingsService, state: Ru
 export function buildStationDetail(db: Database, settings: SettingsService, state: RuntimeState, name: string, now: number): StationDetail | null {
   const id = (db.prepare('SELECT id FROM stations WHERE name=?').get(name) as { id: number } | undefined)?.id;
   if (id === undefined) return null;
-  const station = buildOverview(db, settings, state, now).stations.find((s) => s.name === name)!;
+  // Only this station's row: no 7-day snapshot scan / IP attribution for every device.
+  const states = loadStationStates(db, now, settings.idleThresholdMs(), settings.session().status === 'valid');
+  const me = states.find((s) => s.name === name)!;
+  const earned24h = new Map<string, number>();
+  if (me.uuid) {
+    const mine = db.prepare('SELECT uuid, ts, earned FROM earn_snapshots WHERE uuid = ? AND ts >= ? ORDER BY ts').all(me.uuid, now - 2 * DAY) as Snap[];
+    for (const d of deltas(mine)) if (d.from >= now - DAY) earned24h.set(d.uuid, (earned24h.get(d.uuid) ?? 0) + d.delta);
+  }
+  const online = states.filter((s) => s.status !== 'offline');
+  const shared = new Set([...findSharedIps(online.map((s) => ({ station: s.name, ip: s.last?.public_ip ?? null })))].flatMap(([, st]) => [...st]));
+  const station = rows([me], earned24h, shared)[0]!;
   const samples = (db.prepare('SELECT ts, cpu_pct, temp_c, uptime_s, earnapp_active FROM samples WHERE station_id=? AND ts >= ? ORDER BY ts').all(id, now - DAY) as
     { ts: number; cpu_pct: number | null; temp_c: number | null; uptime_s: number | null; earnapp_active: number | null }[])
     .map((r) => ({ ts: r.ts, cpuPct: r.cpu_pct, tempC: r.temp_c, uptimeS: r.uptime_s, earnappActive: r.earnapp_active === 1 }));

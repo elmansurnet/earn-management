@@ -40,7 +40,7 @@ else
 fi
 check "compose: no 0.0.0.0 binding (outside comments)" bash -c "! grep -v '^[[:space:]]*#' $C | grep -q '0\.0\.0\.0'"
 if command -v docker >/dev/null 2>&1; then
-  TAILSCALE_IP=100.64.0.1 NOVNC_PASSWORD=x check "docker compose config" docker compose -f $C config
+  TAILSCALE_IP=100.64.0.1 NOVNC_PASSWORD=x CHROME_IMAGE_TAG=pinned SOCAT_IMAGE_TAG=pinned check "docker compose config" docker compose -f $C config
   if TAILSCALE_IP=100.64.0.1 NOVNC_PASSWORD= docker compose -f $C config >/dev/null 2>&1; then fail "compose fails closed without NOVNC_PASSWORD"; else pass "compose fails closed without NOVNC_PASSWORD"; fi
 else
   skip "docker compose config (docker not installed)"
@@ -165,6 +165,15 @@ check "README: --token-file recommended" has $R '\-\-token-file'
 check "README: noVNC on :6080 (no :3000 noVNC)" bash -c "grep -q ':6080' $R && ! grep -q 'noVNC.*:3000' $R"
 check "README: sqlite3 install" has $R 'apt install[^`]* sqlite3'
 check "nginx: exact location = /live and = /agent" bash -c "grep -q 'location = /live' $N && grep -q 'location = /agent' $N"
+CMDB=$(awk '$1=="location" && $2=="=" && $3=="/api/commands" {p=1} p {print} p && /^[[:space:]]*}/ {p=0}' $N 2>/dev/null)
+if echo "$CMDB" | grep -q 'proxy_buffering off'; then pass "nginx = /api/commands: proxy_buffering off"; else fail "nginx = /api/commands: proxy_buffering off"; fi
+CSEC=$(echo "$CMDB" | sed -n 's/.*proxy_read_timeout[[:space:]]*\([0-9]*\)s.*/\1/p' | head -1)
+if [ -n "${CSEC:-}" ] && [ "$CSEC" -ge 3700 ]; then pass "nginx = /api/commands: proxy_read_timeout >= 3700s"; else fail "nginx = /api/commands: proxy_read_timeout >= 3700s"; fi
+check "compose: no :latest image tags" bash -c "! grep -E '^[[:space:]]*image:.*:latest' $C"
+check "compose: chrome image tag guarded" has $C 'image: lscr\.io/linuxserver/chromium:\$\{CHROME_IMAGE_TAG:\?'
+check "compose: socat image tag guarded" has $C 'image: alpine/socat:\$\{SOCAT_IMAGE_TAG:\?'
+check "README: CDP owner-match iptables rule" has deploy/README.md 'iptables -A OUTPUT -o lo -p tcp --dport 9222 -m owner ! --uid-owner earnapp-mgmt -j REJECT'
+check "README: CDP residual risk accepted" has deploy/README.md 'Risiko yang diterima'
 check "nginx: no stray 127.0.0.1:3000 proxy_pass" bash -c "! grep -E 'proxy_pass[[:space:]]+http://127\.0\.0\.1' $N"
 for d in ProtectSystem=strict PrivateDevices=true ProtectKernelTunables=true ProtectKernelModules=true 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' LockPersonality=true; do
   check "server unit: $d" has $S "^$d[[:space:]]*\$"

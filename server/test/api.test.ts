@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { openDb } from '../src/db/index.js';
 import { Bus } from '../src/bus.js';
 import { buildApp, listRoutes, type AppDeps } from '../src/api/routes.js';
+import { buildOverview, buildStationDetail, OVERVIEW_SNAPSHOT_SQL } from '../src/api/overview.js';
 import { createHash } from 'node:crypto';
 import { SettingsService } from '../src/api/settings.js';
 import { LiveHub } from '../src/api/live.js';
@@ -544,5 +545,53 @@ describe('fix round 2: login allowlist', () => {
     for (let i = 0; i < 5; i++) expect((await attempt('100.64.1.2')).statusCode).toBe(401); // not blocked by the global cap
     expect((await attempt('100.64.1.2', 'pw')).statusCode).toBe(429); // still per-IP capped
     expect((await attempt('100.100.0.1', 'pw')).statusCode).toBe(200);
+  });
+});
+
+describe('final review I5: earn_snapshots ts index, bounded queries', () => {
+  it('overview snapshot query uses idx_earn_snapshots_ts and stays fast with 200k snapshot rows', async () => {
+    const db = openDb(':memory:');
+    const now = Date.now();
+    const st = db.prepare("INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES (?,?,'h')");
+    for (let i = 1; i <= 45; i++) st.run(name(i), `u-${i}`);
+    const sn = db.prepare('INSERT INTO earn_snapshots(uuid, ts, earned, uptime_ms, ips_json) VALUES (?,?,?,?,?)');
+    db.transaction(() => {
+      for (let k = 0; k < 4445; k++) for (let i = 1; i <= 45; i++) sn.run(`u-${i}`, now - (4445 - k) * 5 * 60_000 * 1.6, k / 100, 1000, '[]');
+    })();
+    expect((db.prepare('SELECT COUNT(*) c FROM earn_snapshots').get() as { c: number }).c).toBeGreaterThanOrEqual(200_000);
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${OVERVIEW_SNAPSHOT_SQL}`).all(now - 7 * 24 * H) as { detail: string }[]).map((r) => r.detail).join(' | ');
+    expect(plan).toMatch(/idx_earn_snapshots_ts/);
+    const settings = new SettingsService(db, APP_SECRET);
+    const t0 = performance.now();
+    const o = buildOverview(db, settings, { unmapped: 0, repair: new Map() }, now);
+    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(o.stations).toHaveLength(45);
+    const t1 = performance.now();
+    const d = buildStationDetail(db, settings, { unmapped: 0, repair: new Map() }, name(1), now)!;
+    expect(performance.now() - t1).toBeLessThan(500);
+    expect(d.station.earned24h).toBe(o.stations[0]!.earned24h);
+    db.close();
+  });
+});
+
+describe('final review I6: NDJSON through nginx / Cloudflare', () => {
+  it('sends X-Accel-Buffering: no and heartbeat lines while waiting; timeoutS is capped at 600', async () => {
+    const { app } = setup({
+      heartbeatMs: 30,
+      send: async (station: string, cmd: Cmd): Promise<CmdResult> => {
+        await new Promise((r) => setTimeout(r, 150));
+        return { t: 'cmd_result', id: cmd.id, exit_code: 0, stdout: station, stderr: '', timed_out: false };
+      },
+    });
+    const { cookie, csrf } = await login(app);
+    const h = { cookie, 'x-csrf-token': csrf };
+    const r = await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: { targets: ['stb-01'], spec: { kind: 'preset', name: 'status' } } });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers['x-accel-buffering']).toBe('no');
+    const lines = r.body.trim().split('\n').map((l) => JSON.parse(l));
+    expect(lines.filter((l) => l.heartbeat === true).length).toBeGreaterThanOrEqual(1);
+    expect(lines.filter((l) => l.station)).toEqual([expect.objectContaining({ station: 'stb-01' })]);
+    expect((await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: { targets: ['stb-01'], spec: { kind: 'preset', name: 'status' }, timeoutS: 601 } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: { targets: ['stb-01'], spec: { kind: 'preset', name: 'status' }, timeoutS: 600 } })).statusCode).toBe(200);
   });
 });

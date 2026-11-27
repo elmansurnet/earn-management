@@ -74,6 +74,35 @@ docker compose up -d
 - CDP hanya di `127.0.0.1:9222` host (tidak pernah dipublikasi ke luar). Di Settings isi `cdp_url` = `http://127.0.0.1:9222`, `session_provider` = `chrome-cdp`.
 - Chrome butuh internet keluar, jadi memakai bridge default (bukan jaringan `internal`); CDP aman karena di-publish hanya ke loopback host.
 
+### Membatasi akses CDP
+VPS ini dipakai bersama website aaPanel lain. CDP di `127.0.0.1:9222` bisa dibuka oleh **proses apa pun** di host (mis. proses website yang dibobol) dan CDP memberi akses penuh ke cookie Google/EarnApp. Batasi dengan owner-match agar hanya user `earnapp-mgmt` (server) yang boleh tersambung:
+```bash
+sudo iptables -A OUTPUT -o lo -p tcp --dport 9222 -m owner ! --uid-owner earnapp-mgmt -j REJECT
+sudo ip6tables -A OUTPUT -o lo -p tcp --dport 9222 -m owner ! --uid-owner earnapp-mgmt -j REJECT
+# uji: sebagai user lain harus ditolak, sebagai earnapp-mgmt harus jalan
+curl -s http://127.0.0.1:9222/json/version; sudo -u earnapp-mgmt curl -s http://127.0.0.1:9222/json/version
+```
+Pasang saat boot dengan unit systemd kecil, `/etc/systemd/system/cdp-owner-guard.service`:
+```ini
+[Unit]
+Description=Restrict Chrome CDP (127.0.0.1:9222) to the earnapp-mgmt user
+After=network-pre.target docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/iptables -A OUTPUT -o lo -p tcp --dport 9222 -m owner ! --uid-owner earnapp-mgmt -j REJECT
+ExecStart=/usr/sbin/ip6tables -A OUTPUT -o lo -p tcp --dport 9222 -m owner ! --uid-owner earnapp-mgmt -j REJECT
+ExecStop=/usr/sbin/iptables -D OUTPUT -o lo -p tcp --dport 9222 -m owner ! --uid-owner earnapp-mgmt -j REJECT
+ExecStop=/usr/sbin/ip6tables -D OUTPUT -o lo -p tcp --dport 9222 -m owner ! --uid-owner earnapp-mgmt -j REJECT
+[Install]
+WantedBy=multi-user.target
+```
+`sudo systemctl daemon-reload && sudo systemctl enable --now cdp-owner-guard`. (nftables: `meta skuid != "earnapp-mgmt" tcp dport 9222 oif lo reject`.)
+
+Versi image dipin (tidak ada `:latest`): isi `CHROME_IMAGE_TAG` dan `SOCAT_IMAGE_TAG` di `deploy/.env` dengan tag yang sudah dicek, sebaiknya beserta digest (`docker buildx imagetools inspect lscr.io/linuxserver/chromium` / `alpine/socat`); `docker compose` menolak jalan bila belum diisi. Perbarui tag dengan sengaja, bukan lewat `pull`.
+
+Risiko yang diterima: root di VPS dan proses yang berjalan sebagai `earnapp-mgmt` tetap bisa memakai CDP; socat di dalam netns Chrome mendengarkan `0.0.0.0:9223` di jaringan bridge Docker (container lain di bridge yang sama bisa menjangkaunya; jangan menaruh container lain di jaringan compose ini). Aturan ini belum diuji di host Docker nyata.
+
 ### Login Google sekali lewat exit node rumah
 Google sering menolak login dari IP datacenter. Sekali saja: di perangkat rumah jalankan `tailscale up --advertise-exit-node` dan setujui di admin Tailscale; di VPS `sudo tailscale set --exit-node=<nama-node-rumah>`; buka noVNC lewat Tailscale, login Google/EarnApp di Chrome; lalu lepas exit node: `sudo tailscale set --exit-node=`. (Hati-hati: saat exit node aktif, trafik VPS lewat rumah; pastikan SSH Anda lewat Tailscale atau pakai `--exit-node-allow-lan-access`.) Profil tersimpan di volume `chrome-profile`.
 
@@ -144,12 +173,13 @@ sudo systemctl start earnapp-mgmt
 cd /opt/earnapp-management && git pull
 (cd server && npm ci && npm run build) && (cd web && npm ci && npm run build)
 sudo systemctl restart earnapp-mgmt
-cd deploy && docker compose pull && docker compose up -d     # bila perlu update Chrome
+cd deploy && docker compose pull && docker compose up -d     # bila perlu update Chrome: ubah dulu CHROME_IMAGE_TAG di deploy/.env
 ```
 Jalankan `bash deploy/check.sh` setelah mengubah berkas deploy.
 
 ## 12. Checklist keamanan
-- [ ] CDP hanya `127.0.0.1:9222` (`docker compose ps`, `ss -ltnp | grep 9222`).
+- [ ] CDP hanya `127.0.0.1:9222` (`docker compose ps`, `ss -ltnp | grep 9222`) dan dibatasi ke user `earnapp-mgmt` dengan owner-match (bagian "Membatasi akses CDP"; `systemctl status cdp-owner-guard`).
+- [ ] Risiko yang diterima: root/`earnapp-mgmt` di VPS tetap bisa memakai CDP; socat mendengarkan di bridge Docker; image dipin lewat `CHROME_IMAGE_TAG`/`SOCAT_IMAGE_TAG`.
 - [ ] noVNC hanya lewat IP Tailscale port 6080 dengan password (`NOVNC_PASSWORD`); server `HOST=<TAILSCALE_IP>`, port 80/443 hanya dari IP Cloudflare, ACL Tailscale membatasi akses.
 - [ ] `COOKIE_SECURE=1`, situs hanya HTTPS, Cloudflare Access hanya email pemilik.
 - [ ] `TRUST_PROXY_HOPS=2` terverifikasi (IP klien asli di log).

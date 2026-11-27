@@ -84,6 +84,8 @@ Repo belum berupa git; Task 1 menjalankan `git init` dan membuat `.gitignore` (`
 
 ### Task 2: Agent — kolektor metrik (Go)
 
+> Final review I7: `Sample.TS` = epoch **milidetik** saat sampel diambil (`time.Now().UnixMilli()`); `uptime_s` detik; `earnapp_since_s` = durasi unit aktif dalam detik (bukan timestamp). Test: `ts` sampel berada dalam ±1 dtk dari `time.Now().UnixMilli()`.
+
 **Files:**
 - Create: `agent/go.mod`, `agent/internal/collect/{cpu.go,temp.go,uptime.go,earnapp.go,ips.go,sample.go}`
 - Test: `agent/internal/collect/collect_test.go`

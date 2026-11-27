@@ -12,7 +12,9 @@
 #  - noVNC/web UI (container 3000) is published only on the Tailscale IP, host port 6080 (3000 is the dashboard server), with basic auth (NOVNC_PASSWORD): TAILSCALE_IP=100.x.y.z in deploy/.env
 services:
   chrome:
-    image: lscr.io/linuxserver/chromium:latest
+    # Pinned (never :latest): set CHROME_IMAGE_TAG in deploy/.env to a tag/digest you have checked,
+    # e.g. the current one from `docker buildx imagetools inspect lscr.io/linuxserver/chromium`.
+    image: lscr.io/linuxserver/chromium:${CHROME_IMAGE_TAG:?pin-CHROME_IMAGE_TAG-in-deploy-dotenv}
     container_name: earnapp-chrome
     restart: unless-stopped
     mem_limit: 1g
@@ -34,7 +36,7 @@ services:
 
   # Forwards container 0.0.0.0:9223 -> Chromium's loopback-only 127.0.0.1:9222 (shares chrome's netns).
   cdp-proxy:
-    image: alpine/socat:latest
+    image: alpine/socat:${SOCAT_IMAGE_TAG:?pin-SOCAT_IMAGE_TAG-in-deploy-dotenv}
     container_name: earnapp-cdp-proxy
     restart: unless-stopped
     network_mode: "service:chrome"

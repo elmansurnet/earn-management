@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import { existsSync } from 'node:fs';
-import { Readable } from 'node:stream';
+import { PassThrough } from 'node:stream';
 import { z } from 'zod';
 import type { Database } from 'better-sqlite3';
 import type { Bus } from '../bus.js';
@@ -57,16 +57,25 @@ export interface AppDeps {
   staticDir?: string | null;
   now?: () => number;
   logger?: boolean;
+  /** NDJSON keep-alive interval (default HEARTBEAT_MS). */
+  heartbeatMs?: number;
 }
 
 const MUTATING = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 const MAX_TARGETS = 1000;
+/**
+ * Per-command timeout cap. Cloudflare drops a proxied response that is idle for 100 s; the
+ * heartbeat lines below keep long commands alive, and 10 minutes bounds how long a bulk run may
+ * hold an HTTP request (results are persisted regardless; see GET /api/commands/:id).
+ */
+export const MAX_TIMEOUT_S = 600;
+export const HEARTBEAT_MS = 15_000;
 
 const LoginBody = z.object({ password: z.string().min(1).max(1024), totp: z.string().max(16) });
 const CommandBody = z.object({
   targets: z.array(z.string().min(1).max(64)).min(1).max(MAX_TARGETS),
   spec: z.object({ kind: z.enum(['preset', 'shell']), name: z.string().max(64).optional(), script: z.string().max(65_536).optional() }).strict(),
-  timeoutS: z.number().int().min(1).max(3600).optional(),
+  timeoutS: z.number().int().min(1).max(MAX_TIMEOUT_S).optional(),
   confirm: z.number().int().optional(),
 }).strict();
 const RepairBody = z.object({ targets: z.array(z.string().min(1).max(64)).min(1).max(MAX_TARGETS) }).strict();
@@ -187,13 +196,24 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       return bad(reply, (e as Error).message);
     }
     // The stream is only a view: the run and its persistence continue if the client goes away.
-    async function* lines(): AsyncGenerator<string> {
-      for await (const item of run) {
-        const line: CommandLine = item;
-        yield JSON.stringify(line) + '\n';
+    // Heartbeat lines ({"heartbeat":true}) keep nginx/Cloudflare from timing out an idle response.
+    const out = new PassThrough();
+    const hb = setInterval(() => { if (!out.destroyed) out.write('{"heartbeat":true}\n'); }, deps.heartbeatMs ?? HEARTBEAT_MS);
+    out.on('close', () => clearInterval(hb));
+    void (async () => {
+      try {
+        for await (const item of run) {
+          if (out.destroyed) break;
+          const line: CommandLine = item;
+          out.write(JSON.stringify(line) + '\n');
+        }
+      } finally {
+        clearInterval(hb);
+        if (!out.destroyed) out.end();
       }
-    }
-    return reply.header('x-command-id', run.id).type('application/x-ndjson; charset=utf-8').send(Readable.from(lines()));
+    })();
+    return reply.header('x-command-id', run.id).header('x-accel-buffering', 'no')
+      .type('application/x-ndjson; charset=utf-8').send(out);
   });
 
   api.get('/commands', async (req, reply) => {
