@@ -1,0 +1,96 @@
+import { useEffect, useState } from 'react';
+import { ApiError, getPresets, repair, streamCommands } from '../api';
+import { AttentionStrip } from '../components/AttentionStrip';
+import { ConfirmBulk } from '../components/ConfirmBulk';
+import { IpCards } from '../components/IpCards';
+import { KpiRow } from '../components/KpiRow';
+import { SelectionBar, type BulkAction } from '../components/SelectionBar';
+import { StationGrid } from '../components/StationGrid';
+import { StationTable } from '../components/StationTable';
+import { useSelection } from '../selection';
+import { useOverview } from '../store';
+import type { CommandLine } from '../types';
+
+function useNow(ms: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), ms); return () => clearInterval(t); }, [ms]);
+  return now;
+}
+
+const lineText = (l: CommandLine): string =>
+  'error' in l.result ? `error: ${l.result.error}`
+    : `exit ${l.result.exit_code}${l.result.timed_out ? ' (timeout)' : ''}${l.result.stdout ? ' · ' + l.result.stdout.trim().slice(0, 200) : ''}`;
+
+export function Overview() {
+  const { overview, live } = useOverview();
+  const sel = useSelection();
+  const now = useNow(5000);
+  const [presets, setPresets] = useState<Record<string, string>>({});
+  const [pending, setPending] = useState<{ names: string[]; action: BulkAction } | null>(null);
+  const [results, setResults] = useState<CommandLine[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => { getPresets().then(setPresets).catch(() => {}); }, []);
+
+  const run = async (names: string[], action: BulkAction) => {
+    if (action.kind === 'terminal') {
+      window.location.assign(`/terminal?stations=${encodeURIComponent(names.join(','))}`);
+      return;
+    }
+    setResults([]); setNotice(null);
+    try {
+      for await (const line of streamCommands({
+        targets: names, spec: { kind: 'preset', name: action.name }, ...(names.length > 1 ? { confirm: names.length } : {}),
+      })) setResults((r) => [...r, line]);
+    } catch (e) {
+      setNotice(e instanceof ApiError ? e.message : 'Gagal menjalankan perintah');
+    }
+  };
+
+  const request = (action: BulkAction) => {
+    const names = [...sel.selected];
+    if (names.length > 1 && action.kind === 'preset') setPending({ names, action });
+    else void run(names, action);
+  };
+
+  const doRepair = async (name: string) => {
+    setNotice(null);
+    try { await repair([name]); setNotice(`Perbaikan dimulai untuk ${name}`); } catch (e) { setNotice(e instanceof ApiError ? e.message : 'Gagal memulai perbaikan'); }
+  };
+
+  if (!overview) return <div className="ea"><div className="mut">Memuat data…</div></div>;
+
+  const sessionLabel = { valid: 'Sesi EarnApp valid', expired: 'Sesi EarnApp kedaluwarsa', error: 'Sesi EarnApp bermasalah' }[overview.session.status];
+  const ago = Math.max(0, Math.round((now - overview.ts) / 1000));
+
+  return (
+    <div className="ea">
+      <div className="top">
+        <div className="brand">EarnApp Management <small>{overview.stations.length} STB</small></div>
+        <div className="meta">
+          <span><span className={`dot${overview.session.status === 'valid' ? '' : overview.session.status === 'error' ? ' warn' : ' err'}`} />{sessionLabel}</span>
+          <span>Data diperbarui {ago} dtk lalu</span>
+          <a className="btn" href="/settings">⚙ Pengaturan</a>
+        </div>
+      </div>
+      {!live && <div className="banner">Koneksi langsung terputus; data diperbarui tiap 15 detik.</div>}
+      {overview.session.status !== 'valid' && <div className="banner">Sesi EarnApp tidak valid: data earning mungkin tidak terbarui.</div>}
+      <KpiRow kpis={overview.kpis} stations={overview.stations} />
+      <AttentionStrip items={overview.attention} onRepair={doRepair} />
+      {notice && <div className="banner">{notice}</div>}
+      <StationGrid stations={overview.stations} selected={sel.selected} toggle={sel.toggle} setMany={sel.setMany} />
+      <IpCards ipRanking={overview.ipRanking} sharedIps={overview.sharedIps} />
+      {results.length > 0 && (
+        <div className="sec results">{results.map((l) => (
+          <div key={l.station} className={'error' in l.result || l.result.exit_code !== 0 ? 'err' : 'ok'}>{l.station}: {lineText(l)}</div>
+        ))}</div>
+      )}
+      <SelectionBar selected={[...sel.selected]} presets={presets} onClear={sel.clear} onAction={request} />
+      <StationTable stations={overview.stations} selected={sel.selected} toggle={sel.toggle} setMany={sel.setMany} />
+      {pending && (
+        <ConfirmBulk count={pending.names.length} onCancel={() => setPending(null)}
+          onConfirm={() => { const p = pending; setPending(null); void run(p.names, p.action); }} />
+      )}
+    </div>
+  );
+}

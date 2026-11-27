@@ -1,0 +1,50 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+/** name -> sorted field names of every exported interface in a types file. */
+function interfaces(path: string): Map<string, string[]> {
+  const text = readFileSync(new URL(path, import.meta.url), 'utf8');
+  const out = new Map<string, string[]>();
+  const re = /export interface (\w+)[^{]*\{/g;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    let depth = 1;
+    let i = re.lastIndex;
+    const start = i;
+    for (; i < text.length && depth > 0; i++) { if (text[i] === '{') depth++; else if (text[i] === '}') depth--; }
+    const body = text.slice(start, i - 1).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    // only top-level keys (depth 0 inside the interface body)
+    const keys: string[] = [];
+    let d = 0;
+    let buf = '';
+    for (const ch of body) {
+      if (ch === '{') d++;
+      if (ch === '}') d--;
+      if (d === 0 && ch !== '}') buf += ch; else if (d === 0) buf += ' ';
+    }
+    for (const mm of buf.matchAll(/(?:^|[;\n])\s*(\w+)\??\s*:/g)) keys.push(mm[1]!);
+    out.set(m[1]!, keys.sort());
+    re.lastIndex = i;
+  }
+  return out;
+}
+
+describe('web/src/types.ts mirrors server/src/api/types.ts', () => {
+  const server = interfaces('../../server/src/api/types.ts');
+  const web = interfaces('./types.ts');
+
+  it('parses the interfaces', () => {
+    expect(server.get('StationRow')).toContain('sharedIp');
+    expect(web.get('StationRow')).toContain('sharedIp');
+  });
+
+  for (const n of ['Kpis', 'StationRow', 'AttentionItem', 'Overview']) {
+    it(`${n} has the same field names`, () => {
+      expect(web.get(n)).toBeDefined();
+      expect(web.get(n)).toEqual(server.get(n));
+    });
+  }
+
+  it('CommandLine has the same field names', () => {
+    expect(web.get('CommandLine')).toEqual(server.get('CommandLine'));
+  });
+});
