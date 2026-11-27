@@ -1,5 +1,7 @@
 import type { Database } from 'better-sqlite3';
 import type { Bus } from '../bus.js';
+import { deriveStatus } from '../status.js';
+import { recordTransition } from '../analytics/outages.js';
 import { SessionExpiredError, type SessionProvider } from './session.js';
 
 export class Poller {
@@ -20,6 +22,31 @@ export class Poller {
       up.run('earnapp_session_status', status);
       up.run('earnapp_session_checked_at', String(ts));
     })();
+  }
+
+  private updateOutages(now: number): void {
+    const get = (k: string) => (this.db.prepare('SELECT value v FROM settings WHERE key=?').get(k) as { v: string } | undefined)?.v;
+    const idleMin = Number(get('idle_threshold_min'));
+    const idleThresholdMs = (Number.isFinite(idleMin) && idleMin > 0 ? idleMin : 90) * 60_000;
+    const stations = this.db.prepare('SELECT id, earnapp_uuid u FROM stations WHERE earnapp_uuid IS NOT NULL').all() as { id: number; u: string }[];
+    const samples = this.db.prepare('SELECT ts, uptime_s, earnapp_active a FROM samples WHERE station_id=? ORDER BY ts DESC LIMIT 2');
+    const snaps = this.db.prepare('SELECT ts, earned, uptime_ms FROM earn_snapshots WHERE uuid=? ORDER BY ts DESC');
+    for (const st of stations) {
+      const [last, prev] = samples.all(st.id) as { ts: number; uptime_s: number | null; a: number | null }[];
+      const sn = snaps.all(st.u) as { ts: number; earned: number | null; uptime_ms: number | null }[];
+      let since = 0;
+      if (sn.length) {
+        let oldest = sn[0].ts;
+        for (const r of sn) { if (r.earned !== sn[0].earned) break; oldest = r.ts; }
+        since = sn[0].ts - oldest;
+      }
+      const status = deriveStatus({
+        now, lastSampleTs: last?.ts ?? null, earnappActive: !!last?.a,
+        dashUptimeMs: sn.slice(0, 2).map((r) => r.uptime_ms ?? -1), earnedUnchangedMs: since, idleThresholdMs,
+      });
+      const resets = !!last && !!prev && last.uptime_s != null && prev.uptime_s != null && last.uptime_s < prev.uptime_s;
+      recordTransition(this.db, st.id, status, now, resets);
+    }
   }
 
   async pollOnce(): Promise<void> {
@@ -46,6 +73,7 @@ export class Poller {
       }
       this.setStatus('valid', ts);
     })();
+    this.db.transaction(() => this.updateOutages(ts))();
     this.bus.emit('poll', { ts, mapped: n, unmapped: unmappedTitles.length, unmappedTitles });
   }
 

@@ -65,3 +65,20 @@ describe('Poller', () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe('Poller outages', () => {
+  it('mapped station with dashboard uptime [0,0] gets exactly one outage', async () => {
+    const sid = (db.prepare("SELECT id FROM stations WHERE name='stb-1'").get() as any).id;
+    db.prepare('INSERT INTO samples(station_id, ts, uptime_s, earnapp_active) VALUES (?,?,?,1)').run(sid, 99_000, 500);
+    db.prepare('INSERT INTO earn_snapshots(uuid, ts, earned, uptime_ms) VALUES (?,?,?,?)').run('u1', 50_000, 0.1, 0);
+    let t = 100_000;
+    const p = new Poller(db, prov(async () => [{ ...dev(1), uptime: 0 }]), bus, { intervalMs: 1000 }, () => t);
+    await p.pollOnce();
+    t = 110_000;
+    db.prepare('INSERT INTO samples(station_id, ts, uptime_s, earnapp_active) VALUES (?,?,?,1)').run(sid, 109_000, 510);
+    await p.pollOnce();
+    const o = db.prepare('SELECT * FROM outages WHERE station_id=?').all(sid) as any[];
+    expect(o).toHaveLength(1);
+    expect(o[0]).toMatchObject({ from_ts: 100_000, to_ts: null, cause: 'unknown' });
+  });
+});
