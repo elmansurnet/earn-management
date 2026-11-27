@@ -30,7 +30,7 @@ export function sendToStation(station: string, msg: object): boolean {
   return true;
 }
 
-export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: { helloTimeoutMs?: number } = {}): void {
+export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: { helloTimeoutMs?: number } = {}): WebSocketServer {
   const helloTimeoutMs = opts.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
 
@@ -42,6 +42,17 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
 
   const getStation = db.prepare('SELECT id, token_hash FROM stations WHERE name = ?');
   const getEnroll = db.prepare("SELECT value FROM settings WHERE key = 'enroll_token'");
+  const setEnroll = db.prepare("UPDATE settings SET value = ? WHERE key = 'enroll_token'");
+
+  /** Stored as `sha256:<hex>`. A legacy plaintext value is hashed in place on first read. */
+  function enrollHash(): string | null {
+    const v = (getEnroll.get() as { value: string | null } | undefined)?.value;
+    if (!v) return null;
+    if (/^sha256:[0-9a-f]{64}$/.test(v)) return v.slice(7);
+    const h = sha256(v);
+    setEnroll.run(`sha256:${h}`);
+    return h;
+  }
   const insStation = db.prepare('INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES (?,?,?)');
   const updUuid = db.prepare('UPDATE stations SET earnapp_uuid = ? WHERE id = ?');
   const insSample = db.prepare(
@@ -60,8 +71,8 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
       updUuid.run(h.earnapp_uuid, row.id);
       return row.id;
     }
-    const enroll = (getEnroll.get() as { value: string } | undefined)?.value;
-    if (!enroll || !safeEqualHex(sha256(enroll), hash)) return null;
+    const enroll = enrollHash();
+    if (!enroll || !safeEqualHex(enroll, hash)) return null;
     return Number(insStation.run(h.station, h.earnapp_uuid, hash).lastInsertRowid);
   }
 
@@ -141,4 +152,5 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
     });
     ws.on('error', () => ws.terminate());
   }
+  return wss;
 }

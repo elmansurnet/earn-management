@@ -36,3 +36,11 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...ok, ADMIN_PASSWORD_HASH: 'plain' })).toThrow(/ADMIN_PASSWORD_HASH/);
   });
 });
+
+describe('loadConfig: proxy hops', () => {
+  it('TRUST_PROXY_HOPS defaults to 1 and must be a positive integer', () => {
+    expect(loadConfig({ ...ok, TRUST_PROXY: '1' }).trustProxyHops).toBe(1);
+    expect(loadConfig({ ...ok, TRUST_PROXY: '1', TRUST_PROXY_HOPS: '2' }).trustProxyHops).toBe(2);
+    expect(() => loadConfig({ ...ok, TRUST_PROXY: '1', TRUST_PROXY_HOPS: '0' })).toThrow(/TRUST_PROXY_HOPS/);
+  });
+});

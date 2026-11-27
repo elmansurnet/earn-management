@@ -194,3 +194,28 @@ describe('ingest', () => {
     await new Promise<void>((r) => srv.close(() => r()));
   });
 });
+
+describe('enroll token at rest', () => {
+  const h = (s: string) => createHash('sha256').update(s).digest('hex');
+  it('accepts a hashed enroll token (sha256:<hex>) and rejects a wrong one', async () => {
+    db.prepare("UPDATE settings SET value=? WHERE key='enroll_token'").run(`sha256:${h('hashed-secret')}`);
+    const bad = await connect();
+    const c = closed(bad);
+    bad.send(hello('sha256:' + h('hashed-secret'), 'u', 'stb-x')); // the stored hash itself is not a valid token
+    expect(await c).toBe(4401);
+    const ws = await connect();
+    ws.send(hello('hashed-secret', 'uuid-9', 'stb-09'));
+    await wait(100);
+    expect(db.prepare('SELECT name FROM stations').all()).toEqual([{ name: 'stb-09' }]);
+  });
+  it('a legacy plaintext enroll token is hashed in place on first read', async () => {
+    const ws = await connect();
+    ws.send(hello('nope', null, 'stb-z'));
+    await wait(100);
+    expect(db.prepare("SELECT value FROM settings WHERE key='enroll_token'").get()).toEqual({ value: `sha256:${h('good')}` });
+    const ok = await connect();
+    ok.send(hello('good', 'uuid-1'));
+    await wait(100);
+    expect(db.prepare('SELECT COUNT(*) n FROM stations').get()).toEqual({ n: 1 });
+  });
+});

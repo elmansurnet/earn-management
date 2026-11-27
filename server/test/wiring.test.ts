@@ -7,6 +7,10 @@ import { openDb } from '../src/db/index.js';
 import { SettingsService } from '../src/api/settings.js';
 import { SwitchingProvider, serialize, msUntilNextLocal, StatusTracker, makeRepairRun, telegramSender } from '../src/wiring.js';
 import type { SessionProvider } from '../src/earnapp/session.js';
+import { RepairController } from '../src/repair/ladder.js';
+import { createServer } from '../src/server.js';
+import { WebSocket } from 'ws';
+import type { AddressInfo } from 'node:net';
 import type { Cmd, CmdResult } from '../src/protocol.js';
 
 const KEY = 'wiring-test-secret-0123456789abcd';
@@ -191,5 +195,50 @@ describe('build: migrations are copied next to the compiled db module', () => {
       expect(src.length).toBeGreaterThanOrEqual(4);
       expect(readdirSync(join(out, 'db', 'migrations')).sort()).toEqual(src);
     } finally { rmSync(out, { recursive: true, force: true }); }
+  });
+});
+
+describe('fix round 1: StatusTracker records all transitions before repairing', () => {
+  it('a non-link station processed before 5 link_down/dns_fail stations is held, not repaired', async () => {
+    const db = openDb(':memory:');
+    const settings = new SettingsService(db, KEY);
+    let now = 10_000_000_000;
+    const ins = db.prepare("INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES (?,?,'h')");
+    for (let i = 1; i <= 6; i++) ins.run(`s${i}`, `u${i}`); // s1 sorts first
+    const sample = (id: number, active: boolean) => db.prepare('INSERT OR REPLACE INTO samples(station_id, ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active, earnapp_since_s) VALUES (?,?,1,1,100,?,?,?,1)')
+      .run(id, now, 'l', `p${id}`, active ? 1 : 0);
+    const run = vi.fn(async () => {});
+    let tracker!: StatusTracker;
+    const repair = new RepairController({ run, now: () => now, isAuto: () => true, killSwitch: () => false, massOutage: () => tracker.massOutage(), db, log: () => {} });
+    const state = { unmapped: 0, repair: new Map() };
+    tracker = new StatusTracker({ db, settings, alerts: { report: () => {}, sessionExpired: () => {} }, repair, live: { broadcast: () => {} }, state, now: () => now });
+    for (let i = 1; i <= 6; i++) sample(i, true);
+    await tracker.evaluate();
+    now += 15_000;
+    db.prepare("INSERT INTO events(station_id, ts, kind, detail) VALUES (1, ?, 'earnapp_stop', '')").run(now - 1000);
+    for (let i = 2; i <= 6; i++) db.prepare('INSERT INTO events(station_id, ts, kind, detail) VALUES (?, ?, ?, \'\')').run(i, now - 1000, i % 2 ? 'dns_fail' : 'link_down');
+    for (let i = 1; i <= 6; i++) sample(i, false);
+    await tracker.evaluate();
+    expect(run).not.toHaveBeenCalled();
+    expect([...state.repair.entries()].sort()).toEqual([1, 2, 3, 4, 5, 6].map((i) => [`s${i}`, 'held']));
+    db.close();
+  });
+});
+
+describe('fix round 1: graceful shutdown', () => {
+  it('resolves within 2 s while a WebSocket client is connected', async () => {
+    const srv = createServer({
+      passwordHash: 'scrypt$16384$8$1$aa$bb', totpSecret: 'JBSWY3DPEHPK3PXP', appSecret: KEY, dbPath: ':memory:',
+      port: 0, host: '127.0.0.1', cookieSecure: false, trustProxy: false, trustProxyHops: 1, webDist: null,
+    }, { logger: false, log: () => {} });
+    await srv.listen();
+    const port = (srv.app.server.address() as AddressInfo).port;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/agent`); // connected, never says hello
+    await new Promise((r) => ws.on('open', r));
+    const closed = new Promise((r) => ws.on('close', r));
+    const t0 = Date.now();
+    await srv.shutdown();
+    expect(Date.now() - t0).toBeLessThan(2000);
+    await closed;
   });
 });

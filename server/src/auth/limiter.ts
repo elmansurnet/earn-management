@@ -24,6 +24,14 @@ export class LoginLimiter {
     return true;
   }
 
+  /** True while `ip` has used up its attempts in the current window (does not count an attempt). */
+  blocked(ip: string): boolean {
+    const t = this.now();
+    this.evict(t);
+    const e = this.hits.get(ip);
+    return !!e && e.count >= this.max;
+  }
+
   reset(ip: string): void {
     this.hits.delete(ip);
   }

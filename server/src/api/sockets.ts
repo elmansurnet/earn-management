@@ -108,7 +108,7 @@ export function attachBrowserSockets(server: http.Server, d: SocketDeps): WebSoc
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
       ws.on('error', () => ws.terminate());
-      if (r.kind === 'live') return onLive(ws);
+      if (r.kind === 'live') return onLive(ws, () => !!d.sessions.get(sid));
       // Long-lived shells end with the session.
       const alive = () => {
         if (d.sessions.get(sid)) return true;
@@ -120,8 +120,8 @@ export function attachBrowserSockets(server: http.Server, d: SocketDeps): WebSoc
     });
   });
 
-  function onLive(ws: WebSocket): void {
-    d.live.add(ws);
+  function onLive(ws: WebSocket, alive: () => boolean): void {
+    d.live.add(ws, alive);
     try { ws.send(JSON.stringify({ type: 'overview', data: d.overview() })); } catch { ws.close(1011, 'overview failed'); }
   }
 
@@ -178,4 +178,10 @@ export function attachBrowserSockets(server: http.Server, d: SocketDeps): WebSoc
   }
 
   return wss;
+}
+
+/** Terminates every browser socket (used on shutdown; upgraded sockets would keep the HTTP server open). */
+export function closeSockets(wss: WebSocketServer): void {
+  for (const ws of wss.clients) ws.terminate();
+  wss.close();
 }

@@ -7,6 +7,8 @@ export interface Config {
   host: string;
   cookieSecure: boolean;
   trustProxy: boolean;
+  /** Number of trusted reverse-proxy hops in front of the server (used when trustProxy). */
+  trustProxyHops: number;
   webDist: string | null;
 }
 
@@ -28,8 +30,10 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   if (appSecret.length < 16) throw new Error('APP_SECRET must be at least 16 characters');
   const port = Number(env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('PORT must be a valid port number');
+  const trustProxyHops = Number(env.TRUST_PROXY_HOPS ?? 1);
+  if (!Number.isInteger(trustProxyHops) || trustProxyHops < 1 || trustProxyHops > 10) throw new Error('TRUST_PROXY_HOPS must be an integer from 1 to 10');
   return {
-    passwordHash, totpSecret, appSecret,
+    passwordHash, trustProxyHops, totpSecret, appSecret,
     dbPath: env.DB_PATH ?? 'data/earnapp.db',
     port,
     host: env.HOST ?? '127.0.0.1',

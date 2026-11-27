@@ -120,6 +120,9 @@ export class StatusTracker {
     const fresh = session.status === 'valid';
     const pending: Promise<void>[] = [];
     const states = loadStationStates(this.d.db, now, this.d.settings.idleThresholdMs(), fresh);
+    // Phase 1: record every transition of this evaluation first, so massOutage() (consulted by
+    // RepairController.onDisconnected) sees the complete picture of a simultaneous outage.
+    const changes: { name: string; from: Status | null; to: Status; cause?: Cause }[] = [];
     for (const s of states) {
       if (!s.last) continue; // never sampled: no outage, nothing to report
       let cause: Cause | undefined;
@@ -136,15 +139,18 @@ export class StatusTracker {
       if (before?.status === s.status) continue;
       this.prev.set(s.name, { status: s.status, since: now, cause });
       if (!before && !isBad(s.status)) continue; // first sight of a healthy station
-      const wasBad = before ? isBad(before.status) : false;
-      this.d.live.broadcast({ type: 'status_change', station: s.name, from: before?.status ?? null, to: s.status, ...(cause ? { cause } : {}), ts: now });
-      if (isBad(s.status)) {
-        this.d.alerts.report(s.name, s.status, cause);
-        if (s.status === 'disconnected') pending.push(this.repair(s.name, cause ?? 'unknown'));
-      } else if (wasBad) {
-        this.d.state.repair.delete(s.name);
-        this.d.alerts.report(s.name, 'ok');
-        this.d.repair.onRecovered(s.name);
+      changes.push({ name: s.name, from: before?.status ?? null, to: s.status, cause });
+    }
+    // Phase 2: fan out.
+    for (const c of changes) {
+      this.d.live.broadcast({ type: 'status_change', station: c.name, from: c.from, to: c.to, ...(c.cause ? { cause: c.cause } : {}), ts: now });
+      if (isBad(c.to)) {
+        this.d.alerts.report(c.name, c.to, c.cause);
+        if (c.to === 'disconnected') pending.push(this.repair(c.name, c.cause ?? 'unknown'));
+      } else if (c.from !== null && isBad(c.from)) {
+        this.d.state.repair.delete(c.name);
+        this.d.alerts.report(c.name, 'ok');
+        this.d.repair.onRecovered(c.name);
       }
     }
     await Promise.all(pending);

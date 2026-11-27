@@ -1,5 +1,6 @@
 import type { Database } from 'better-sqlite3';
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import { encrypt, decrypt } from '../secrets.js';
 import type { SettingsPatch, SettingsView, SessionProviderKind } from './types.js';
 
@@ -129,8 +130,11 @@ export class SettingsService {
         changed.push(k);
       }
       if (p.telegram_chat_id !== undefined) { this.put('telegram_chat_id', p.telegram_chat_id); changed.push('telegram_chat_id'); }
-      // ingest compares the enroll token itself (sha256 of the agent's token), so it is stored as given.
-      if (p.enroll_token !== undefined) { this.put('enroll_token', p.enroll_token); changed.push('enroll_token'); }
+      // Only the hash is stored; ingest compares sha256(agent token) against it.
+      if (p.enroll_token !== undefined) {
+        this.put('enroll_token', p.enroll_token === null ? null : `sha256:${createHash('sha256').update(p.enroll_token).digest('hex')}`);
+        changed.push('enroll_token');
+      }
       if (p.idle_threshold_min !== undefined) { this.put('idle_threshold_min', String(p.idle_threshold_min)); changed.push('idle_threshold_min'); }
       for (const k of ['auto_repair_global', 'auto_repair_kill_switch'] as const) {
         if (p[k] !== undefined) { this.put(k, p[k] ? '1' : '0'); changed.push(k); }

@@ -10,7 +10,7 @@ import type { Bus } from '../bus.js';
 import type { CmdResult, Cmd } from '../protocol.js';
 import { writeAudit, type Audit } from '../audit.js';
 import type { SessionStore } from '../auth/session.js';
-import type { LoginLimiter } from '../auth/limiter.js';
+import { LoginLimiter } from '../auth/limiter.js';
 import { SESSION_TTL_MS } from '../auth/session.js';
 import { verifyPassword } from '../auth/password.js';
 import { totpMatchStep, TotpReplayGuard } from '../auth/totp.js';
@@ -21,7 +21,7 @@ import type { StationSend } from '../commands/terminal.js';
 import { SettingsError, type SettingsService } from './settings.js';
 import { buildOverview, buildStationDetail, type RuntimeState } from './overview.js';
 import type { LiveHub } from './live.js';
-import { attachBrowserSockets, SESSION_COOKIE } from './sockets.js';
+import { attachBrowserSockets, closeSockets, SESSION_COOKIE } from './sockets.js';
 import type { AuditEntry, CommandLine } from './types.js';
 
 export interface AppDeps {
@@ -30,6 +30,8 @@ export interface AppDeps {
   settings: SettingsService;
   sessions: SessionStore;
   limiter: LoginLimiter;
+  /** Cap on login failures across all IPs (key '*'); default 20 per 15 min. */
+  globalLimiter?: LoginLimiter;
   auth: { passwordHash: string; totpSecret: string };
   /** Dispatcher transport: send one cmd to a station and await its result (createSender). */
   send: (station: string, cmd: Cmd) => Promise<CmdResult>;
@@ -40,8 +42,11 @@ export interface AppDeps {
   state: RuntimeState;
   openBreakGlass?: (station: string) => PtyStream;
   cookieSecure?: boolean;
-  /** Honor X-Forwarded-* (proto for Secure cookies, client IP for the login limiter). */
-  trustProxy?: boolean;
+  /**
+   * Honor X-Forwarded-* from this many trusted proxy hops (true = 1). The client IP is then the
+   * entry appended by the nearest trusted proxy, not the client-controlled left-most one.
+   */
+  trustProxy?: boolean | number;
   /** Built UI (web/dist); served with SPA fallback when it exists. */
   staticDir?: string | null;
   now?: () => number;
@@ -65,9 +70,21 @@ declare module 'fastify' {
   interface FastifyRequest { sessionId?: string }
 }
 
+const registered = new WeakMap<FastifyInstance, { method: string; url: string }[]>();
+
+/** Every route registered on an app built by buildApp (method + path pattern). */
+export function listRoutes(app: FastifyInstance): { method: string; url: string }[] {
+  return [...(registered.get(app) ?? [])];
+}
+
 export function buildApp(deps: AppDeps): FastifyInstance {
   const now = deps.now ?? Date.now;
-  const app = Fastify({ logger: deps.logger ?? false, trustProxy: deps.trustProxy ?? false, bodyLimit: 256 * 1024 });
+  const hops = deps.trustProxy === true ? 1 : typeof deps.trustProxy === 'number' && deps.trustProxy > 0 ? deps.trustProxy : 0;
+  const app = Fastify({ logger: deps.logger ?? false, trustProxy: hops > 0 ? (_addr: string, hop: number) => hop < hops : false, bodyLimit: 256 * 1024 });
+  const routes: { method: string; url: string }[] = [];
+  registered.set(app, routes);
+  app.addHook('onRoute', (r) => { for (const m of [r.method].flat()) routes.push({ method: m, url: r.url }); });
+  const globalLimiter = deps.globalLimiter ?? new LoginLimiter(20, 15 * 60_000);
   const audit = (a: Audit) => writeAudit(deps.db, a);
   const getSetting = deps.db.prepare('SELECT value FROM settings WHERE key=?');
   const putSetting = deps.db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
@@ -84,26 +101,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   const bad = (reply: FastifyReply, error: string) => reply.code(400).send({ error });
 
-  app.addHook('onRequest', async (req, reply) => {
-    const path = req.url.split('?')[0]!;
-    if (!path.startsWith('/api/') || (path === '/api/login' && req.method === 'POST')) return;
-    const sid = req.cookies[SESSION_COOKIE];
-    if (!sid || !deps.sessions.get(sid)) return reply.code(401).send({ error: 'unauthorized' });
-    if (MUTATING.has(req.method)) {
-      const h = req.headers['x-csrf-token'];
-      if (!deps.sessions.csrfMatches(sid, Array.isArray(h) ? undefined : h)) return reply.code(403).send({ error: 'csrf' });
-    }
-    req.sessionId = sid;
-  });
-
   app.post('/api/login', async (req, reply) => {
     const ip = req.ip;
     const body = LoginBody.safeParse(req.body);
     if (!body.success) return bad(reply, 'password and totp required');
-    if (!deps.limiter.attempt(ip)) return reply.code(429).send({ error: 'too many attempts, try again later' });
+    if (globalLimiter.blocked('*') || !deps.limiter.attempt(ip)) return reply.code(429).send({ error: 'too many attempts, try again later' });
     const pwOk = await verifyPassword(body.data.password, deps.auth.passwordHash);
     const step = totpMatchStep(deps.auth.totpSecret, body.data.totp);
     if (!pwOk || step === null || !totpGuard.accept(step)) {
+      globalLimiter.attempt('*');
       audit({ action: 'login_failed', detail: { ip } });
       return reply.code(401).send({ error: 'invalid credentials' });
     }
@@ -118,24 +124,37 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return { csrf: s.csrf };
   });
 
-  app.get('/api/me', async (req) => ({ csrf: deps.sessions.get(req.sessionId!)!.csrf }));
+  // Everything else under /api lives in this encapsulated scope; its guard runs for every route
+  // matched here, whatever the raw URL spelling (find-my-way decodes the path before matching).
+  void app.register(async (api) => {
+  api.addHook('onRequest', async (req, reply) => {
+    const sid = req.cookies[SESSION_COOKIE];
+    if (!sid || !deps.sessions.get(sid)) return reply.code(401).send({ error: 'unauthorized' });
+    if (MUTATING.has(req.method)) {
+      const h = req.headers['x-csrf-token'];
+      if (!deps.sessions.csrfMatches(sid, Array.isArray(h) ? undefined : h)) return reply.code(403).send({ error: 'csrf' });
+    }
+    req.sessionId = sid;
+  });
 
-  app.post('/api/logout', async (req, reply) => {
+  api.get('/me', async (req) => ({ csrf: deps.sessions.get(req.sessionId!)!.csrf }));
+
+  api.post('/logout', async (req, reply) => {
     deps.sessions.destroy(req.sessionId!);
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
     return reply.code(204).send();
   });
 
-  app.get('/api/overview', async () => overview());
+  api.get('/overview', async () => overview());
 
-  app.get<{ Params: { name: string } }>('/api/stations/:name', async (req, reply) => {
+  api.get<{ Params: { name: string } }>('/stations/:name', async (req, reply) => {
     const d = buildStationDetail(deps.db, deps.settings, deps.state, req.params.name, now());
     return d ?? reply.code(404).send({ error: 'unknown station' });
   });
 
-  app.get('/api/presets', async () => PRESET_LABELS);
+  api.get('/presets', async () => PRESET_LABELS);
 
-  app.post('/api/commands', async (req, reply) => {
+  api.post('/commands', async (req, reply) => {
     const b = CommandBody.safeParse(req.body);
     if (!b.success) return bad(reply, b.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
     const targets = [...new Set(b.data.targets)];
@@ -166,7 +185,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return reply.type('application/x-ndjson; charset=utf-8').send(Readable.from(lines()));
   });
 
-  app.post('/api/repair', async (req, reply) => {
+  api.post('/repair', async (req, reply) => {
     const b = RepairBody.safeParse(req.body);
     if (!b.success) return bad(reply, 'targets required');
     const targets = [...new Set(b.data.targets)];
@@ -177,9 +196,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return reply.code(202).send({ started: targets });
   });
 
-  app.get('/api/settings', async () => deps.settings.view());
+  api.get('/settings', async () => deps.settings.view());
 
-  app.put('/api/settings', async (req, reply) => {
+  api.put('/settings', async (req, reply) => {
     try {
       const changed = deps.settings.update(req.body);
       audit({ action: 'settings', detail: { changed } }); // keys only, never values
@@ -190,7 +209,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
   });
 
-  app.get('/api/audit', async (req, reply) => {
+  api.get('/audit', async (req, reply) => {
     const q = AuditQuery.safeParse(req.query);
     if (!q.success) return bad(reply, 'invalid query');
     const rows = deps.db.prepare('SELECT id, ts, action, detail_json d FROM audit WHERE id < ? ORDER BY id DESC LIMIT ?')
@@ -202,18 +221,25 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     });
   });
 
+  }, { prefix: '/api' });
+
   if (deps.staticDir && existsSync(deps.staticDir)) {
     void app.register(fastifyStatic, { root: deps.staticDir, wildcard: false });
     app.setNotFoundHandler((req: FastifyRequest, reply: FastifyReply) => {
-      if (req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+      let path = req.url.split('?')[0]!;
+      try { path = decodeURIComponent(path); } catch { /* keep raw */ }
+      if (req.method === 'GET' && !/^\/+api(\/|$)/i.test(path)) return reply.sendFile('index.html'); // SPA fallback (no data)
       return reply.code(404).send({ error: 'not found' });
     });
   }
 
-  attachBrowserSockets(app.server, {
+  const browserSockets = attachBrowserSockets(app.server, {
     db: deps.db, bus: deps.bus, sessions: deps.sessions, live: deps.live, stationSend: deps.stationSend,
-    openBreakGlass: deps.openBreakGlass ?? ((s) => openBreakGlass(s)), audit, overview, trustProxy: deps.trustProxy ?? false,
+    openBreakGlass: deps.openBreakGlass ?? ((s) => openBreakGlass(s)), audit, overview, trustProxy: hops > 0,
   });
+
+  // Upgraded sockets are not tracked by the HTTP server; without this app.close() never resolves.
+  app.addHook('preClose', async () => { deps.live.closeAll(); closeSockets(browserSockets); });
 
   return app;
 }

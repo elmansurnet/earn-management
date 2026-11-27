@@ -5,7 +5,8 @@ import type { AddressInfo } from 'node:net';
 import type { FastifyInstance } from 'fastify';
 import { openDb } from '../src/db/index.js';
 import { Bus } from '../src/bus.js';
-import { buildApp, type AppDeps } from '../src/api/routes.js';
+import { buildApp, listRoutes, type AppDeps } from '../src/api/routes.js';
+import { createHash } from 'node:crypto';
 import { SettingsService } from '../src/api/settings.js';
 import { LiveHub } from '../src/api/live.js';
 import { SessionStore } from '../src/auth/session.js';
@@ -374,5 +375,118 @@ describe('websockets', () => {
     const c = await open(`${base}/breakglass/stb-01`, cookie);
     await c.closed;
     expect(c.frames).toContain('tailscale not available: spawn tailscale ENOENT');
+  });
+});
+
+describe('fix round 1: auth is decided by the matched route, not the raw URL', () => {
+  const odd = [
+    ['GET', '/%61pi/overview'], ['POST', '/%61pi/commands'], ['PUT', '/%61pi/settings'], ['GET', '//api/overview'],
+    ['GET', '/api/../api/overview'], ['GET', '/API/overview'], ['GET', '/api%2Foverview'], ['GET', '/./api/overview'],
+    ['GET', '/api/overview/'], ['GET', '/%2561pi/overview'], ['GET', '/api/stations/%2e%2e'], ['GET', '/api//overview'],
+  ] as const;
+  const payload = { targets: ['stb-01', 'stb-02'], spec: { kind: 'shell', script: 'id' }, confirm: 2, earnapp_cookie: 'X' };
+
+  it('odd paths without a session are 401 or 404, never 200, and run nothing', async () => {
+    const send = vi.fn(async () => { throw new Error('must not run'); });
+    const { app, deps } = setup({ send });
+    for (const [method, url] of odd) {
+      const r = await app.inject({ method, url, payload: method === 'GET' ? undefined : payload });
+      expect([401, 404], `${method} ${url} -> ${r.statusCode}`).toContain(r.statusCode);
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(deps.settings.cookie()).toBeNull();
+  });
+
+  it('with a session, odd paths behave like the canonical route (incl. CSRF) or 404 consistently', async () => {
+    const send = vi.fn(async (_s: string, cmd: Cmd): Promise<CmdResult> => ({ t: 'cmd_result', id: cmd.id, exit_code: 0, stdout: '', stderr: '', timed_out: false }));
+    const { app, deps } = setup({ send });
+    const { cookie, csrf } = await login(app);
+    for (const [method, url] of odd) {
+      const noCsrf = await app.inject({ method, url, headers: { cookie }, payload: method === 'GET' ? undefined : payload });
+      if (method !== 'GET') expect([403, 404], `${method} ${url}`).toContain(noCsrf.statusCode);
+      else expect([200, 404], `${method} ${url}`).toContain(noCsrf.statusCode);
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(deps.settings.cookie()).toBeNull();
+    const ok = await app.inject({ method: 'GET', url: '/%61pi/overview', headers: { cookie, 'x-csrf-token': csrf } });
+    expect(ok.statusCode).toBe(200); // decoded to /api/overview: same route, same guard
+  });
+
+  it('every registered route except the listed public ones answers 401 without a session', async () => {
+    const { app } = setup();
+    await app.ready();
+    const PUBLIC = new Set(['POST /api/login']);
+    const routes = listRoutes(app);
+    expect(routes.length).toBeGreaterThanOrEqual(12);
+    for (const { method, url } of routes) {
+      if (PUBLIC.has(`${method} ${url}`)) continue;
+      const path = url.replace(/:(\w+)/g, 'stb-01').replace('*', 'x');
+      const r = await app.inject({ method: method as 'GET', url: path, payload: method === 'GET' || method === 'HEAD' ? undefined : {} });
+      expect(r.statusCode, `${method} ${url}`).toBe(401);
+    }
+  });
+});
+
+describe('fix round 1: login limiter behind a proxy', () => {
+  const fail = (app: FastifyInstance, xff: string) => app.inject({
+    method: 'POST', url: '/api/login', headers: { 'x-forwarded-for': xff }, payload: { password: 'nope', totp: '000000' },
+  });
+
+  it('with 1 trusted hop, keys on the entry appended by the proxy; rotating the spoofed left-most entry does not help', async () => {
+    const { app } = setup({ trustProxy: 1 });
+    for (let i = 0; i < 5; i++) expect((await fail(app, `6.6.6.${i}, 1.2.3.4`)).statusCode).toBe(401);
+    expect((await fail(app, '7.7.7.7, 1.2.3.4')).statusCode).toBe(429);
+    expect((await fail(app, '6.6.6.6, 5.5.5.5')).statusCode).toBe(401); // a different real client
+  });
+
+  it('a global failure cap across all IPs returns 429', async () => {
+    const { app } = setup({ trustProxy: 1, globalLimiter: new LoginLimiter(3, 900_000) });
+    for (let i = 0; i < 3; i++) expect((await fail(app, `9.9.9.${i}`)).statusCode).toBe(401);
+    expect((await fail(app, '8.8.8.8')).statusCode).toBe(429);
+    const ok = await app.inject({ method: 'POST', url: '/api/login', headers: { 'x-forwarded-for': '8.8.4.4' }, payload: { password: 'pw', totp: authenticator.generate(SECRET) } });
+    expect(ok.statusCode).toBe(429);
+  });
+});
+
+describe('fix round 1: enroll token and /live session', () => {
+  it('PUT enroll_token stores only its sha256', async () => {
+    const { app, db } = setup();
+    const { cookie, csrf } = await login(app);
+    const r = await app.inject({ method: 'PUT', url: '/api/settings', headers: { cookie, 'x-csrf-token': csrf }, payload: { enroll_token: 'enroll-secret-0123456789' } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ enroll_token_set: true });
+    expect(r.body).not.toContain('enroll-secret');
+    expect(db.prepare("SELECT value FROM settings WHERE key='enroll_token'").get())
+      .toEqual({ value: 'sha256:' + createHash('sha256').update('enroll-secret-0123456789').digest('hex') });
+  });
+
+  it('/live is closed with 4401 on the next broadcast after logout', async () => {
+    const { app, deps } = setup();
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const base = `ws://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    const { cookie, csrf } = await login(app);
+    const ws = new WebSocket(`${base}/live`, { headers: { cookie } });
+    const code = new Promise<number>((r) => ws.on('close', (c) => r(c)));
+    await new Promise((r) => ws.on('open', r));
+    expect((await app.inject({ method: 'POST', url: '/api/logout', headers: { cookie, 'x-csrf-token': csrf } })).statusCode).toBe(204);
+    deps.live.broadcast({ type: 'status_change', station: 'stb-01', from: null, to: 'offline', ts: 1 });
+    expect(await code).toBe(4401);
+  });
+});
+
+describe('fix round 1: websocket odd paths', () => {
+  it('encoded / doubled / trailing-slash / case variants never upgrade without a session', async () => {
+    const { app } = setup();
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const base = `ws://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    const status = (p: string) => new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(base + p);
+      ws.on('unexpected-response', (_q, res) => { resolve(res.statusCode ?? 0); ws.terminate(); });
+      ws.on('open', () => { ws.close(); reject(new Error(`upgrade accepted: ${p}`)); });
+      ws.on('error', () => {});
+    });
+    for (const p of ['/%6Cive', '//live', '/live/', '/LIVE', '/terminal/stb-01/', '/terminal/%2e%2e', '/terminal/stb-01%2F..', '/breakglass//stb-01', '/./live']) {
+      expect([401, 404], p).toContain(await status(p));
+    }
   });
 });
