@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import Database from 'better-sqlite3';
 import { authenticator } from 'otplib';
 import { WebSocket } from 'ws';
-import { createServer } from '../src/server.js';
+import { createServer, POLL_MS, TRACK_MS, FLUSH_MS, LIVE_MS, PURGE_MS, RETENTION_MS } from '../src/server.js';
 import { hashPassword } from '../src/auth/password.js';
 import type { Config } from '../src/config.js';
 import type { Overview, StationDetail } from '../src/api/types.js';
@@ -23,7 +23,8 @@ import { FakeAgent, waitFor } from './helpers/fakeAgent.js';
 const SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 const ENROLL = 'e2e-enroll-token-123456';
 const MIN = 60_000;
-const SERVER_INTERVALS = new Set([300_000, 30_000, 15_000, 600_000, 3_600_000]);
+const SERVER_INTERVALS = new Set([POLL_MS, TRACK_MS, FLUSH_MS, LIVE_MS, PURGE_MS, RETENTION_MS]);
+const unrecognised: number[] = [];
 
 const realFetch = globalThis.fetch;
 const realSetInterval = globalThis.setInterval;
@@ -41,7 +42,11 @@ const dash = new Map<string, { title: string; earned: number; uptime: number }>(
 const telegram: string[] = [];
 const msgsFor = (name: string) => telegram.filter((t) => t.includes(name));
 
-const tick = (ms: number) => { for (const fn of captured.get(ms) ?? []) fn(); };
+const tick = (ms: number) => {
+  const fns = captured.get(ms);
+  if (!fns?.length) throw new Error(`no captured server interval of ${ms} ms (server timers drifted?)`);
+  for (const fn of fns) fn();
+};
 const advance = (ms: number) => { vi.setSystemTime(Date.now() + ms); };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -70,7 +75,7 @@ async function sampleAll(): Promise<void> {
 async function poll(): Promise<void> {
   advance(1000); // snapshots are keyed by (uuid, ts)
   const before = snapCount();
-  tick(300_000);
+  tick(POLL_MS);
   await waitFor(() => snapCount() > before, 5000, 'poll snapshots');
 }
 async function newAgent(name: string, uuid: string, ip: string | null): Promise<FakeAgent> {
@@ -113,11 +118,15 @@ beforeAll(async () => {
       captured.set(ms, [...(captured.get(ms) ?? []), fn]);
       return realSetInterval(() => {}, 2 ** 30); // clearable by the server; never fires
     }
+    if (typeof ms === 'number') unrecognised.push(ms);
     return realSetInterval(fn, ms, ...args);
   }) as typeof setInterval);
   srv = createServer(cfg, { logger: false, log: () => {} });
   await srv.listen();
   spy.mockRestore();
+  expect(unrecognised).toEqual([]);
+  expect(captured.get(POLL_MS)).toHaveLength(1); // poller
+  expect(captured.get(TRACK_MS)!.length).toBeGreaterThanOrEqual(2); // evaluate + alert flush
   port = (srv.app.server.address() as AddressInfo).port;
   ro = new Database(dbPath, { readonly: true });
 
@@ -179,10 +188,10 @@ describe('e2e with simulated agents (spec 6.1-6.8)', () => {
 
     advance(3 * MIN); // past the 2 min alert grouping window
     await sampleAll();
-    tick(30_000);
+    tick(TRACK_MS);
     await waitFor(() => msgsFor('STB-01').length === 1, 5000, 'one telegram message');
     expect(msgsFor('STB-01')[0]).toContain('dns_fail');
-    tick(30_000);
+    tick(TRACK_MS);
     await sleep(100);
     expect(msgsFor('STB-01')).toHaveLength(1);
     expect(a1.cmds).toEqual([]);
@@ -197,7 +206,7 @@ describe('e2e with simulated agents (spec 6.1-6.8)', () => {
     expect(outagesOf('STB-01')[0]!.t).not.toBeNull();
     advance(12 * MIN); // also moves the dns_fail event out of the 10 min diagnosis window
     await sampleAll();
-    tick(30_000);
+    tick(TRACK_MS);
     await waitFor(() => msgsFor('STB-01').length === 2, 5000, 'first recovery message');
     expect(msgsFor('STB-01')[1]).toContain('pulih');
 
@@ -216,7 +225,7 @@ describe('e2e with simulated agents (spec 6.1-6.8)', () => {
 
     advance(3 * MIN);
     await sampleAll();
-    tick(30_000);
+    tick(TRACK_MS);
     await waitFor(() => msgsFor('STB-01').length === 3, 5000, 'problem message');
     expect(msgsFor('STB-01')[2]).toContain('earnapp_stopped');
 
@@ -230,9 +239,12 @@ describe('e2e with simulated agents (spec 6.1-6.8)', () => {
     expect(outagesOf('STB-01')[1]!.t).not.toBeNull();
     advance(3 * MIN);
     await sampleAll();
-    tick(30_000);
+    tick(TRACK_MS);
     await waitFor(() => msgsFor('STB-01').length === 4, 5000, 'recovery message');
     expect(msgsFor('STB-01')[3]).toContain('pulih');
+    tick(TRACK_MS);
+    await a1.sync();
+    await sleep(100);
     expect(a1.cmds).toHaveLength(1); // the ladder was cancelled by the recovery: no reboot
   });
 
@@ -289,7 +301,7 @@ describe('e2e with simulated agents (spec 6.1-6.8)', () => {
     a2.autoReply = null;
   });
 
-  it('(g) mass outage: 6 link_down stations produce ONE grouped Telegram message and no auto-repair cmd', async () => {
+  it('(g) mass outage: 5 link_down + 1 repairable earnapp_stop station: ONE grouped message, the repairable one is held by the mass-outage rule only', async () => {
     await putSettings({ auto_repair_global: true }); // repair would run if it were not held
     const extra: FakeAgent[] = [];
     for (let i = 3; i <= 8; i++) {
@@ -298,7 +310,8 @@ describe('e2e with simulated agents (spec 6.1-6.8)', () => {
       extra.push(await newAgent(name, `u-${i}`, `203.0.113.${i}`));
     }
     setDash('u-1', 'STB-01', 7000);
-    for (const a of extra) a.event('link_down', 'carrier lost');
+    for (const a of extra.slice(0, 5)) a.event('link_down', 'carrier lost');
+    extra[5]!.event('earnapp_stop', 'service stopped'); // cause earnapp_stopped: repairable unless massOutage() says otherwise
     await sampleAll();
     const before = telegram.length;
     const cmdsBefore = agents.map((a) => a.cmds.length);
@@ -308,10 +321,12 @@ describe('e2e with simulated agents (spec 6.1-6.8)', () => {
       const att = (await overview()).attention;
       return att.length === 6 && att.every((x) => x.repair.state === 'held');
     }, 5000, 'six stations held');
-    expect((await overview()).attention.every((x) => x.cause === 'link_down')).toBe(true);
-    tick(30_000);
+    const att = (await overview()).attention;
+    expect(att.find((x) => x.name === 'STB-08')!.cause).toBe('earnapp_stopped');
+    expect(att.filter((x) => x.cause === 'link_down')).toHaveLength(5);
+    tick(TRACK_MS);
     await waitFor(() => telegram.length > before, 5000, 'grouped message');
-    tick(30_000);
+    tick(TRACK_MS);
     await sleep(100);
     const fresh = telegram.slice(before);
     expect(fresh).toHaveLength(1);
@@ -320,6 +335,47 @@ describe('e2e with simulated agents (spec 6.1-6.8)', () => {
     await Promise.all(agents.map((a) => a.sync()));
     expect(agents.map((a) => a.cmds.length)).toEqual(cmdsBefore);
     for (const a of extra) expect(a.cmds).toEqual([]);
+
+    // Everything recovers; the 2 min mass-outage window then expires.
+    for (let i = 3; i <= 8; i++) setDash(`u-${i}`, `STB-0${i}`, 7000);
+    await sampleAll();
+    await poll();
+    await waitFor(async () => (await overview()).attention.length === 0, 5000, 'all six recovered');
+    advance(3 * MIN);
+    await sampleAll();
+    tick(TRACK_MS);
+    await waitFor(() => telegram.length > before + 1, 5000, 'grouped recovery message');
+  });
+
+  it('(g-control) only 4 link_down stations: below the threshold, the repairable earnapp_stop station gets restart_earnapp', async () => {
+    const extra: FakeAgent[] = [];
+    for (let i = 9; i <= 13; i++) {
+      const name = i < 13 ? `STB-${i < 10 ? '0' : ''}${i}` : 'STB-13';
+      setDash(`u-${i}`, name, 0);
+      extra.push(await newAgent(name, `u-${i}`, `203.0.113.${i}`));
+    }
+    for (const a of extra.slice(0, 4)) a.event('link_down', 'carrier lost');
+    const repairable = extra[4]!;
+    repairable.event('earnapp_stop', 'service stopped');
+    await sampleAll();
+    await poll();
+    await poll();
+    await waitFor(() => repairable.cmds.length === 1, 5000, 'restart_earnapp for the repairable station');
+    expect(repairable.cmds[0]).toMatchObject({ t: 'cmd', kind: 'preset', name: 'restart_earnapp' });
+    await waitFor(async () => {
+      const att = (await overview()).attention;
+      return att.length === 5 && att.filter((x) => x.cause === 'link_down').every((x) => x.repair.state === 'held');
+    }, 5000, 'link_down stations held');
+    for (const a of extra.slice(0, 4)) expect(a.cmds).toEqual([]);
+
+    // Clean up: finish the repair and recover everything so no ladder timer outlives the test.
+    repairable.replyCmd(String(repairable.cmds[0]!.id), 0);
+    await repairable.sync();
+    await waitFor(async () => (await overview()).attention.find((x) => x.name === 'STB-13')?.repair.state === 'started', 5000, 'repair started');
+    for (let i = 9; i <= 13; i++) setDash(`u-${i}`, `STB-${i}`, 7000);
+    await sampleAll();
+    await poll();
+    await waitFor(async () => (await overview()).attention.length === 0, 5000, 'all recovered');
   });
 
   it('(h) security smoke: unauthenticated API and /live are refused; encoded path does not bypass', async () => {

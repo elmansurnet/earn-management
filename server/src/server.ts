@@ -21,12 +21,12 @@ import { buildOverview, type RuntimeState } from './api/overview.js';
 import { rollupAndPrune } from './retention.js';
 import { SwitchingProvider, StatusTracker, makeRepairRun, scheduleDaily, serialize, telegramSender } from './wiring.js';
 
-const POLL_MS = 5 * 60_000;
-const TRACK_MS = 30_000;
-const FLUSH_MS = 30_000;
-const LIVE_MS = 15_000;
-const PURGE_MS = 10 * 60_000;
-const RETENTION_MS = 3_600_000;
+export const POLL_MS = 5 * 60_000;
+export const TRACK_MS = 30_000;
+export const FLUSH_MS = 30_000;
+export const LIVE_MS = 15_000;
+export const PURGE_MS = 10 * 60_000;
+export const RETENTION_MS = 3_600_000;
 const SUMMARY_HOUR = 8;
 
 export interface ServerHandle {
