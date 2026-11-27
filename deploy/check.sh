@@ -169,6 +169,7 @@ check "nginx: no stray 127.0.0.1:3000 proxy_pass" bash -c "! grep -E 'proxy_pass
 for d in ProtectSystem=strict PrivateDevices=true ProtectKernelTunables=true ProtectKernelModules=true 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' LockPersonality=true; do
   check "server unit: $d" has $S "^$d[[:space:]]*\$"
 done
+WR_RE='writable|readable'
 # --token-file
 TD=$(mktemp -d); printf 'FileTok3nValue\n' > "$TD/tok"; chmod 600 "$TD/tok"
 if [ "$(stat -c %a "$TD/tok")" = 600 ]; then
@@ -202,12 +203,17 @@ TD=$(mktemp -d); printf 'FileTok3nValue
 if [ "$(stat -c %a "$TD/tok")" = 600 ]; then
   chmod 620 "$TD/tok"
   OUT=$(bash $I --dry-run --server ws://100.64.0.1:3000/agent --token-file "$TD/tok" --station stb-02 2>&1); RC=$?
-  if [ $RC -ne 0 ] && echo "$OUT" | grep -qi 'writable|readable'; then pass "install.sh: rejects group-writable token file"; else fail "install.sh: rejects group-writable token file"; fi
+  if [ $RC -ne 0 ] && echo "$OUT" | grep -Eqi "$WR_RE"; then pass "install.sh: rejects group-writable token file"; else fail "install.sh: rejects group-writable token file"; fi
 else
   skip "install.sh token-file writable test (filesystem does not honour chmod)"
 fi
 rm -rf "$TD"
 
+# the chmod-dependent tests match install.sh's error text with this regex; verify it against the literal messages
+MSG_W=$(grep -o 'is group/world writable[^"]*' $I | head -1)
+MSG_R=$(grep -o 'is group/world readable[^"]*' $I | head -1)
+if [ -n "$MSG_W" ] && echo "$MSG_W" | grep -Eqi "$WR_RE"; then pass "token-file writable error text matches test regex"; else fail "token-file writable error text matches test regex"; fi
+if [ -n "$MSG_R" ] && echo "$MSG_R" | grep -Eqi "$WR_RE"; then pass "token-file readable error text matches test regex"; else fail "token-file readable error text matches test regex"; fi
 # ---- docs / env / helper ----
 check "README: swap, tailscale, TRUST_PROXY_HOPS, sqlite3 .backup" bash -c "grep -qi swap deploy/README.md && grep -qi tailscale deploy/README.md && grep -q TRUST_PROXY_HOPS deploy/README.md && grep -q '\.backup' deploy/README.md"
 check ".env.example has no long secret-looking values" bash -c "test -f deploy/.env.example && ! grep -Eq '=[A-Za-z0-9+/]{32,}' deploy/.env.example"
