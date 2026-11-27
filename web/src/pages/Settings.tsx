@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError, getSettings, putSettings } from '../api';
 import { useOverview } from '../store';
 import type { SessionProviderKind, SettingsPatch, SettingsView } from '../types';
@@ -20,7 +20,12 @@ export function Settings() {
   const [tgChat, setTgChat] = useState('');
   const [enroll, setEnroll] = useState('');
   const [idle, setIdle] = useState('90');
+  const [idleErr, setIdleErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const inflight = useRef(0);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
 
+  /** Resets every draft field from the server state (only after a successful "Simpan" or the first load). */
   const adopt = (v: SettingsView) => {
     setView(v);
     setProvider(v.session_provider);
@@ -36,15 +41,23 @@ export function Settings() {
     });
   }, []);
 
-  const send = async (patch: SettingsPatch) => {
-    setMsg(null);
-    try {
-      adopt(await putSettings(patch));
-      setMsg({ text: 'Tersimpan', bad: false });
-    } catch (e) {
-      setMsg({ text: e instanceof ApiError ? `Gagal menyimpan: ${e.message}` : 'Gagal menyimpan', bad: true });
-    }
+  /** Writes are serialized; `onOk` receives the confirmed server state. A failure leaves view and drafts untouched. */
+  const send = (patch: SettingsPatch, onOk: (v: SettingsView) => void): Promise<void> => {
+    setMsg(null); setBusy(true); inflight.current++;
+    const run = queue.current.then(async () => {
+      try {
+        onOk(await putSettings(patch));
+        setMsg({ text: 'Tersimpan', bad: false });
+      } catch (e) {
+        setMsg({ text: e instanceof ApiError ? `Gagal menyimpan: ${e.message}` : 'Gagal menyimpan', bad: true });
+      }
+    });
+    queue.current = run;
+    void run.then(() => { inflight.current--; if (queue.current === run) setBusy(false); });
+    return run;
   };
+  /** Immediate toggles only touch the confirmed server state, never the drafts. */
+  const toggle = (patch: SettingsPatch) => { if (inflight.current) return; void send(patch, setView); };
 
   if (!view) return <div className="ea">{msg ? <div className="banner">{msg.text}</div> : <div className="mut">Memuat pengaturan…</div>}</div>;
 
@@ -57,9 +70,11 @@ export function Settings() {
     if (tgChat.trim() !== (view.telegram_chat_id ?? '')) p.telegram_chat_id = tgChat.trim() || null;
     if (enroll) p.enroll_token = enroll;
     const n = Number(idle);
-    if (Number.isInteger(n) && n !== view.idle_threshold_min) p.idle_threshold_min = n;
+    if (idle.trim() === '' || !Number.isInteger(n) || n < 5 || n > 1440) { setIdleErr('Ambang idle harus bilangan bulat 5-1440 menit'); return; }
+    setIdleErr(null);
+    if (n !== view.idle_threshold_min) p.idle_threshold_min = n;
     if (Object.keys(p).length === 0) { setMsg({ text: 'Tidak ada perubahan', bad: false }); return; }
-    void send(p);
+    void send(p, adopt);
   };
 
   const status = overview?.session.status;
@@ -81,7 +96,7 @@ export function Settings() {
         )}
         {provider === 'manual-cookie' && (
           <div className="field"><label htmlFor="ck">Cookie EarnApp</label>
-            <textarea id="ck" aria-label="Cookie EarnApp" autoComplete="off" spellCheck={false} placeholder="Tempel cookie baru di sini" value={cookie} onChange={(e) => setCookie(e.target.value)} />
+            <textarea id="ck" className="secret" aria-label="Cookie EarnApp" autoComplete="off" spellCheck={false} placeholder="Tempel cookie baru di sini" value={cookie} onChange={(e) => setCookie(e.target.value)} />
             {view.cookie_set && <span className="okmsg">cookie tersimpan</span>}</div>
         )}
       </div>
@@ -97,16 +112,16 @@ export function Settings() {
 
       <div className="sec">
         <h3>Aturan perbaikan</h3>
-        <label><input type="checkbox" aria-label="Perbaikan otomatis global" checked={view.auto_repair_global} onChange={(e) => void send({ auto_repair_global: e.target.checked })} /> Perbaikan otomatis untuk semua STB</label>
+        <label><input type="checkbox" disabled={busy} aria-label="Perbaikan otomatis global" checked={view.auto_repair_global} onChange={(e) => toggle({ auto_repair_global: e.target.checked })} /> Perbaikan otomatis untuk semua STB</label>
         <div className={`kill${view.auto_repair_kill_switch ? ' on' : ''}`} data-testid="kill-state">
-          <label><input type="checkbox" aria-label="Kill switch" checked={view.auto_repair_kill_switch} onChange={(e) => void send({ auto_repair_kill_switch: e.target.checked })} /> Kill switch: hentikan SEMUA perbaikan otomatis</label>
+          <label><input type="checkbox" disabled={busy} aria-label="Kill switch" checked={view.auto_repair_kill_switch} onChange={(e) => toggle({ auto_repair_kill_switch: e.target.checked })} /> Kill switch: hentikan SEMUA perbaikan otomatis</label>
           {view.auto_repair_kill_switch && <div>KILL SWITCH AKTIF: tidak ada perbaikan otomatis yang berjalan.</div>}
         </div>
         <div className="lbl">Otomatis per STB</div>
         <div className="srvlist">
           {view.stations.map((s) => (
             <label key={s.name} style={{ display: 'flex', gap: 6 }}>
-              <input type="checkbox" aria-label={`Auto ${s.name}`} checked={s.auto_repair} onChange={(e) => void send({ stations: [{ name: s.name, auto_repair: e.target.checked }] })} /> {s.name}
+              <input type="checkbox" disabled={busy} aria-label={`Auto ${s.name}`} checked={s.auto_repair} onChange={(e) => toggle({ stations: [{ name: s.name, auto_repair: e.target.checked }] })} /> {s.name}
             </label>
           ))}
         </div>
@@ -115,7 +130,8 @@ export function Settings() {
       <div className="sec">
         <h3>Ambang &amp; pendaftaran</h3>
         <div className="field"><label htmlFor="idle">Ambang idle (menit)</label>
-          <input id="idle" type="number" min={5} max={1440} aria-label="Ambang idle (menit)" value={idle} onChange={(e) => setIdle(e.target.value)} /></div>
+          <input id="idle" type="number" min={5} max={1440} aria-label="Ambang idle (menit)" value={idle} onChange={(e) => setIdle(e.target.value)} />
+          {idleErr && <span className="err-msg" role="alert">{idleErr}</span>}</div>
         <div className="field"><label htmlFor="en">Token pendaftaran agen</label>
           <input id="en" type="password" autoComplete="off" aria-label="Token pendaftaran agen" placeholder={view.enroll_token_set ? 'Isi untuk mengganti' : 'Minimal 16 karakter'} value={enroll} onChange={(e) => setEnroll(e.target.value)} />
           {view.enroll_token_set && <span className="okmsg">token tersimpan</span>}</div>

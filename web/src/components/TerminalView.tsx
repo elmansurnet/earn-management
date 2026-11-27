@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
-import { Terminal } from 'xterm';
+import { Terminal } from '@xterm/xterm';
 import { navigate } from '../router';
 
 type ConnState = 'connecting' | 'open' | 'closed';

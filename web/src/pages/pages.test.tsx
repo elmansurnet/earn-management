@@ -274,6 +274,69 @@ describe('Settings', () => {
     await waitFor(() => expect(h.putSettings).toHaveBeenCalledWith({ stations: [{ name: 'STB-1', auto_repair: true }] }));
   });
 
+  it('toggling keeps half-typed drafts; Simpan success clears them; failed Simpan keeps them', async () => {
+    h.getSettings.mockResolvedValue(view({ session_provider: 'manual-cookie' }));
+    h.putSettings.mockResolvedValueOnce(view({ session_provider: 'manual-cookie', auto_repair_kill_switch: true }));
+    await mount();
+    fireEvent.change(screen.getByLabelText('Cookie EarnApp'), { target: { value: 'ck=SECRET1' } });
+    fireEvent.change(screen.getByLabelText('Token bot Telegram'), { target: { value: 'tok123' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Kill switch' }));
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Kill switch' })).toBeChecked());
+    expect(screen.getByLabelText('Cookie EarnApp')).toHaveValue('ck=SECRET1');
+    expect(screen.getByLabelText('Token bot Telegram')).toHaveValue('tok123');
+    h.putSettings.mockRejectedValueOnce(new ApiError(400, 'bad'));
+    fireEvent.click(screen.getByRole('button', { name: 'Simpan' }));
+    expect(await screen.findByText(/Gagal menyimpan/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Cookie EarnApp')).toHaveValue('ck=SECRET1');
+    h.putSettings.mockResolvedValueOnce(view({ session_provider: 'manual-cookie', cookie_set: true, telegram_token_set: true, auto_repair_kill_switch: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Simpan' }));
+    expect(await screen.findByText('cookie tersimpan')).toBeInTheDocument();
+    expect(screen.getByLabelText('Cookie EarnApp')).toHaveValue('');
+    expect(screen.getByLabelText('Token bot Telegram')).toHaveValue('');
+  });
+
+  it('settings writes are sequential, checkboxes are disabled in flight, final state is the last response', async () => {
+    let r1!: (v: SettingsView) => void;
+    h.putSettings.mockImplementationOnce(() => new Promise<SettingsView>((r) => { r1 = r; }));
+    await mount();
+    const kill = () => screen.getByRole('checkbox', { name: 'Kill switch' });
+    fireEvent.click(kill());
+    expect(kill()).toBeDisabled();
+    fireEvent.click(kill()); // ignored while in flight
+    await waitFor(() => expect(h.putSettings).toHaveBeenCalledTimes(1));
+    await act(async () => { r1(view({ auto_repair_kill_switch: true })); });
+    expect(kill()).toBeEnabled();
+    expect(kill()).toBeChecked();
+    h.putSettings.mockResolvedValueOnce(view({ auto_repair_kill_switch: false }));
+    fireEvent.click(kill());
+    await waitFor(() => expect(h.putSettings).toHaveBeenCalledTimes(2));
+    expect(h.putSettings).toHaveBeenNthCalledWith(1, { auto_repair_kill_switch: true });
+    expect(h.putSettings).toHaveBeenNthCalledWith(2, { auto_repair_kill_switch: false });
+    await waitFor(() => expect(kill()).not.toBeChecked());
+  });
+
+  it('a failed toggle reverts the checkbox and shows the error', async () => {
+    h.putSettings.mockRejectedValue(new ApiError(500, 'boom'));
+    await mount();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Kill switch' }));
+    expect(await screen.findByText(/Gagal menyimpan/)).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Kill switch' })).not.toBeChecked();
+  });
+
+  it('invalid idle threshold shows an inline error and is not sent', async () => {
+    await mount();
+    fireEvent.change(screen.getByLabelText('Ambang idle (menit)'), { target: { value: '2.5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Simpan' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/ambang idle/i);
+    expect(h.putSettings).not.toHaveBeenCalled();
+  });
+
+  it('cookie textarea is masked', async () => {
+    h.getSettings.mockResolvedValue(view({ session_provider: 'manual-cookie' }));
+    await mount();
+    expect(screen.getByLabelText('Cookie EarnApp')).toHaveClass('secret');
+  });
+
   it('shows the session status badge', async () => {
     h.state.overview = overview([], { session: { status: 'expired', checkedAt: null } });
     await mount();

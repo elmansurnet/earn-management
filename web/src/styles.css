@@ -106,3 +106,4 @@ tr.sel td{background:#1b2b52}
 .radio-row{display:flex;gap:16px;margin-bottom:10px}
 .srvlist{max-height:240px;overflow:auto}
 @media (max-width:900px){.split{grid-template-columns:1fr}}
+.secret{-webkit-text-security:disc;text-security:disc}

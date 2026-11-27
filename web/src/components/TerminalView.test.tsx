@@ -21,7 +21,7 @@ class FakeSocket {
   send(d: string) { this.sent.push(d); }
 }
 
-vi.mock('xterm', () => ({
+vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     cols = 80; rows = 24;
     write = vi.fn(); dispose = vi.fn();

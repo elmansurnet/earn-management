@@ -15,13 +15,6 @@ function emitLogout(): void {
   window.dispatchEvent(new Event(LOGOUT_EVENT));
 }
 
-/** Redirect to /login whenever the API reports the session is gone. */
-export function redirectOnLogout(): () => void {
-  const h = () => { if (window.location.pathname !== '/login') window.location.assign('/login'); };
-  window.addEventListener(LOGOUT_EVENT, h);
-  return () => window.removeEventListener(LOGOUT_EVENT, h);
-}
-
 async function ensureCsrf(): Promise<string> {
   if (csrf) return csrf;
   const r = await fetch('/api/me', { credentials: 'same-origin' });
