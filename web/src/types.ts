@@ -67,3 +67,51 @@ export interface CommandBody { targets: string[]; spec: CommandSpec; timeoutS?: 
 export type LiveMessage =
   | { type: 'overview'; data: Overview }
   | { type: 'status_change'; station: string; from: Status | null; to: Status; cause?: Cause; ts: number };
+
+export interface SamplePoint {
+  ts: number; cpuPct: number | null; tempC: number | null; uptimeS: number | null; earnappActive: boolean;
+}
+
+export interface StationDetail {
+  station: StationRow;
+  /** Raw samples of the last 24 h, oldest first. */
+  samples: SamplePoint[];
+  ipHistory: { ip: string; from: number; to: number | null }[];
+  outages: { from: number; to: number | null; cause: Cause | null; kind: Status | null; evidence: { ts: number; kind: string }[] }[];
+  /** Agent events of the last 24 h, newest first. */
+  events: { ts: number; kind: string; detail: string | null }[];
+}
+
+export type SessionProviderKind = 'chrome-cdp' | 'manual-cookie';
+
+/** GET /api/settings. Secrets are never returned, only `*_set` booleans. */
+export interface SettingsView {
+  session_provider: SessionProviderKind;
+  cdp_url: string | null;
+  cookie_set: boolean;
+  telegram_token_set: boolean;
+  telegram_chat_id: string | null;
+  enroll_token_set: boolean;
+  idle_threshold_min: number;
+  auto_repair_global: boolean;
+  auto_repair_kill_switch: boolean;
+  auto_repair_groups: string[];
+  stations: { name: string; auto_repair: boolean; group_name: string | null }[];
+}
+
+/** PUT /api/settings body: every field optional; `null` clears a value. Secrets are write-only. */
+export interface SettingsPatch {
+  session_provider?: SessionProviderKind;
+  cdp_url?: string | null;
+  earnapp_cookie?: string | null;
+  telegram_token?: string | null;
+  telegram_chat_id?: string | null;
+  enroll_token?: string | null;
+  idle_threshold_min?: number;
+  auto_repair_global?: boolean;
+  auto_repair_kill_switch?: boolean;
+  auto_repair_groups?: string[];
+  stations?: { name: string; auto_repair?: boolean; group_name?: string | null }[];
+}
+
+export interface AuditEntry { id: number; ts: number; action: string; detail: unknown }

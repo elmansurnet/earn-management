@@ -1,11 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { redirectOnLogout } from './api';
-import { Overview } from './pages/Overview';
+import 'xterm/css/xterm.css';
+import { App } from './App';
 import './styles.css';
 
-redirectOnLogout();
-
 createRoot(document.getElementById('root')!).render(
-  <StrictMode><Overview /></StrictMode>,
+  <StrictMode><App /></StrictMode>,
 );

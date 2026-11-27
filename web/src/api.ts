@@ -1,4 +1,4 @@
-import type { CommandBody, CommandLine, Overview } from './types';
+import type { AuditEntry, CommandBody, CommandLine, Overview, SettingsPatch, SettingsView, StationDetail } from './types';
 
 export const LOGOUT_EVENT = 'earnapp:logout';
 
@@ -58,6 +58,24 @@ export const getOverview = () => api<Overview>('GET', '/api/overview');
 export const getPresets = () => api<Record<string, string>>('GET', '/api/presets');
 export const repair = (targets: string[]) => api<{ started: string[] }>('POST', '/api/repair', { targets });
 export const logout = () => api<void>('POST', '/api/logout');
+export const getStation = (name: string) => api<StationDetail>('GET', `/api/stations/${encodeURIComponent(name)}`);
+export const getSettings = () => api<SettingsView>('GET', '/api/settings');
+export const putSettings = (patch: SettingsPatch) => api<SettingsView>('PUT', '/api/settings', patch);
+export const getAudit = (limit: number, before?: number) =>
+  api<AuditEntry[]>('GET', `/api/audit?limit=${limit}${before === undefined ? '' : `&before=${before}`}`);
+
+/** Not via send(): a 401 here means wrong credentials, not an expired session, so it must not emit the logout event. */
+export async function login(password: string, totp: string): Promise<void> {
+  const r = await fetch('/api/login', {
+    method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password, totp }),
+  });
+  if (!r.ok) {
+    let msg = `HTTP ${r.status}`;
+    try { msg = ((await r.json()) as { error?: string }).error ?? msg; } catch { /* not json */ }
+    throw new ApiError(r.status, msg);
+  }
+  csrf = ((await r.json()) as { csrf: string }).csrf;
+}
 
 /** POST /api/commands; yields one parsed NDJSON line per target as they arrive. */
 export async function* streamCommands(body: CommandBody): AsyncGenerator<CommandLine> {

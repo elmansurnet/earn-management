@@ -29,3 +29,5 @@ export function tileLabel(name: string): string {
   const m = /(\d+)$/.exec(name);
   return m ? String(Number(m[1])).padStart(2, '0') : name.slice(-2);
 }
+
+export const fmtTime = (ts: number): string => new Date(ts).toLocaleString('id-ID', { hour12: false });

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Link } from './Link';
 import { CAUSE_LABEL, fmtDuration, fmtMoney, STATUS_LABEL } from '../format';
 import type { StationRow, Status } from '../types';
 import type { PickProps } from './StationGrid';
@@ -90,7 +91,7 @@ export function StationTable({ stations, selected, toggle, setMany }: PickProps)
             return (
               <tr key={s.name} data-testid={`row-${s.name}`} data-selected={String(sel)} className={`${bad ? 'bad ' : ''}${sel ? 'sel' : ''}`}>
                 <td><input type="checkbox" aria-label={`Pilih ${s.name}`} checked={sel} onChange={() => toggle(s.name)} /></td>
-                <td><b>{s.name}</b></td>
+                <td><Link to={`/stations/${encodeURIComponent(s.name)}`}><b>{s.name}</b></Link></td>
                 <td><span className={`pill ${PILL[s.status]}`}>{STATUS_LABEL[s.status]}{s.cause && bad ? ` · ${CAUSE_LABEL[s.cause]}` : ''}</span></td>
                 <td className={off ? 'mut' : ''}>{s.cpuPct === null ? '—' : `${Math.round(s.cpuPct)}%`}</td>
                 <td className={s.tempC === null ? 'mut' : s.tempC > 70 ? 'hot' : s.tempC > HOT_C ? 'warm' : ''}>{s.tempC === null ? '—' : `${Math.round(s.tempC)}°`}</td>

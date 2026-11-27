@@ -7,6 +7,7 @@ import { KpiRow } from '../components/KpiRow';
 import { SelectionBar, type BulkAction } from '../components/SelectionBar';
 import { StationGrid } from '../components/StationGrid';
 import { StationTable } from '../components/StationTable';
+import { navigate } from '../router';
 import { useSelection } from '../selection';
 import { useOverview } from '../store';
 import type { CommandLine } from '../types';
@@ -44,7 +45,7 @@ export function Overview() {
 
   const run = async (names: string[], action: BulkAction) => {
     if (action.kind === 'terminal') {
-      window.location.assign(`/terminal?stations=${encodeURIComponent(names.join(','))}`);
+      navigate(`/commands?stations=${encodeURIComponent(names.join(','))}`);
       return;
     }
     setResults([]); setNotice(null);
@@ -80,7 +81,6 @@ export function Overview() {
         <div className="meta">
           <span><span className={`dot${overview.session.status === 'valid' ? '' : overview.session.status === 'error' ? ' warn' : ' err'}`} />{sessionLabel}</span>
           <span>Data diperbarui {ago} dtk lalu</span>
-          <a className="btn" href="/settings">⚙ Pengaturan</a>
         </div>
       </div>
       {!live && <div className="banner">Koneksi langsung terputus; data diperbarui tiap 15 detik.</div>}
