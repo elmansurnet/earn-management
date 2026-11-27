@@ -1,0 +1,147 @@
+import type { Database } from 'better-sqlite3';
+import { z } from 'zod';
+import { encrypt, decrypt } from '../secrets.js';
+import type { SettingsPatch, SettingsView, SessionProviderKind } from './types.js';
+
+export const DEFAULT_IDLE_THRESHOLD_MIN = 90;
+
+const nullableStr = (max: number) => z.string().trim().min(1).max(max).nullable();
+
+export const SettingsPatchSchema = z.object({
+  session_provider: z.enum(['chrome-cdp', 'manual-cookie']).optional(),
+  cdp_url: z.string().trim().url().max(512).refine((u) => /^(https?|wss?):\/\//.test(u), 'http(s) or ws(s) URL').nullable().optional(),
+  earnapp_cookie: nullableStr(16_384).optional(),
+  telegram_token: nullableStr(256).optional(),
+  telegram_chat_id: nullableStr(64).optional(),
+  enroll_token: z.string().min(16).max(256).nullable().optional(),
+  idle_threshold_min: z.number().int().min(5).max(1440).optional(),
+  auto_repair_global: z.boolean().optional(),
+  auto_repair_kill_switch: z.boolean().optional(),
+  auto_repair_groups: z.array(z.string().trim().min(1).max(64)).max(200).optional(),
+  stations: z.array(z.object({
+    name: z.string(),
+    auto_repair: z.boolean().optional(),
+    group_name: z.string().trim().min(1).max(64).nullable().optional(),
+  }).strict()).max(1000).optional(),
+}).strict();
+
+export class SettingsError extends Error {}
+
+/** Encrypted at rest with APP_SECRET; never returned by `view()`. */
+const SECRET_KEYS = ['earnapp_cookie', 'telegram_token'] as const;
+
+/**
+ * Typed access to the `settings` table (plus per-station flags in `stations`).
+ * Readers always go to the DB, so a change takes effect on the next use (hot swap).
+ */
+export class SettingsService {
+  constructor(private db: Database, private appSecret: string) {}
+
+  private raw(key: string): string | null {
+    const r = this.db.prepare('SELECT value FROM settings WHERE key=?').get(key) as { value: string | null } | undefined;
+    return r?.value ?? null;
+  }
+
+  private put(key: string, value: string | null): void {
+    if (value === null) this.db.prepare('DELETE FROM settings WHERE key=?').run(key);
+    else this.db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, value);
+  }
+
+  private secret(key: (typeof SECRET_KEYS)[number]): string | null {
+    const blob = this.raw(key);
+    if (!blob) return null;
+    try { return decrypt(blob, this.appSecret); } catch { return null; } // wrong APP_SECRET / corrupt blob
+  }
+
+  private bool(key: string): boolean { return this.raw(key) === '1'; }
+
+  providerKind(): SessionProviderKind { return this.raw('session_provider') === 'chrome-cdp' ? 'chrome-cdp' : 'manual-cookie'; }
+  cdpUrl(): string | null { return this.raw('cdp_url'); }
+  cookie(): string | null { return this.secret('earnapp_cookie'); }
+
+  telegram(): { token: string; chatId: string } | null {
+    const token = this.secret('telegram_token');
+    const chatId = this.raw('telegram_chat_id');
+    return token && chatId ? { token, chatId } : null;
+  }
+
+  idleThresholdMin(): number {
+    const n = Number(this.raw('idle_threshold_min'));
+    return Number.isFinite(n) && n > 0 ? n : DEFAULT_IDLE_THRESHOLD_MIN;
+  }
+  idleThresholdMs(): number { return this.idleThresholdMin() * 60_000; }
+
+  killSwitch(): boolean { return this.bool('auto_repair_kill_switch'); }
+
+  private groups(): string[] {
+    try {
+      const v = JSON.parse(this.raw('auto_repair_groups') ?? '[]') as unknown;
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+    } catch { return []; }
+  }
+
+  /** Auto repair is on for a station when enabled globally, for its group, or for the station itself. */
+  isAutoRepair(station: string): boolean {
+    if (this.bool('auto_repair_global')) return true;
+    const r = this.db.prepare('SELECT auto_repair a, group_name g FROM stations WHERE name=?').get(station) as { a: number; g: string | null } | undefined;
+    if (!r) return false;
+    return r.a === 1 || (r.g !== null && this.groups().includes(r.g));
+  }
+
+  session(): { status: 'valid' | 'expired' | 'error'; checkedAt: number | null } {
+    const s = this.raw('earnapp_session_status');
+    const at = this.raw('earnapp_session_checked_at');
+    return { status: s === 'valid' || s === 'expired' ? s : 'error', checkedAt: at ? Number(at) : null };
+  }
+
+  view(): SettingsView {
+    const stations = this.db.prepare('SELECT name, auto_repair a, group_name g FROM stations ORDER BY name').all() as { name: string; a: number; g: string | null }[];
+    return {
+      session_provider: this.providerKind(),
+      cdp_url: this.cdpUrl(),
+      cookie_set: this.raw('earnapp_cookie') !== null,
+      telegram_token_set: this.raw('telegram_token') !== null,
+      telegram_chat_id: this.raw('telegram_chat_id'),
+      enroll_token_set: this.raw('enroll_token') !== null,
+      idle_threshold_min: this.idleThresholdMin(),
+      auto_repair_global: this.bool('auto_repair_global'),
+      auto_repair_kill_switch: this.killSwitch(),
+      auto_repair_groups: this.groups(),
+      stations: stations.map((s) => ({ name: s.name, auto_repair: s.a === 1, group_name: s.g })),
+    };
+  }
+
+  /** Validates and applies a patch atomically. Returns the changed keys (never values). Throws SettingsError. */
+  update(input: unknown): string[] {
+    const r = SettingsPatchSchema.safeParse(input);
+    if (!r.success) throw new SettingsError(r.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
+    const p: SettingsPatch = r.data;
+    const changed: string[] = [];
+    const getSt = this.db.prepare('SELECT id FROM stations WHERE name=?');
+    for (const s of p.stations ?? []) if (!getSt.get(s.name)) throw new SettingsError(`unknown station: ${s.name}`);
+    this.db.transaction(() => {
+      if (p.session_provider !== undefined) { this.put('session_provider', p.session_provider); changed.push('session_provider'); }
+      if (p.cdp_url !== undefined) { this.put('cdp_url', p.cdp_url); changed.push('cdp_url'); }
+      for (const k of SECRET_KEYS) {
+        const v = p[k];
+        if (v === undefined) continue;
+        this.put(k, v === null ? null : encrypt(v, this.appSecret));
+        changed.push(k);
+      }
+      if (p.telegram_chat_id !== undefined) { this.put('telegram_chat_id', p.telegram_chat_id); changed.push('telegram_chat_id'); }
+      // ingest compares the enroll token itself (sha256 of the agent's token), so it is stored as given.
+      if (p.enroll_token !== undefined) { this.put('enroll_token', p.enroll_token); changed.push('enroll_token'); }
+      if (p.idle_threshold_min !== undefined) { this.put('idle_threshold_min', String(p.idle_threshold_min)); changed.push('idle_threshold_min'); }
+      for (const k of ['auto_repair_global', 'auto_repair_kill_switch'] as const) {
+        if (p[k] !== undefined) { this.put(k, p[k] ? '1' : '0'); changed.push(k); }
+      }
+      if (p.auto_repair_groups !== undefined) { this.put('auto_repair_groups', JSON.stringify([...new Set(p.auto_repair_groups)])); changed.push('auto_repair_groups'); }
+      for (const s of p.stations ?? []) {
+        if (s.auto_repair !== undefined) this.db.prepare('UPDATE stations SET auto_repair=? WHERE name=?').run(s.auto_repair ? 1 : 0, s.name);
+        if (s.group_name !== undefined) this.db.prepare('UPDATE stations SET group_name=? WHERE name=?').run(s.group_name, s.name);
+        changed.push(`stations.${s.name}`);
+      }
+    })();
+    return changed;
+  }
+}

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { authenticator } from 'otplib';
 import { hashPassword, verifyPassword } from '../src/auth/password.js';
-import { verifyTotp, generateTotpSecret, totpUri } from '../src/auth/totp.js';
+import { verifyTotp, generateTotpSecret, totpUri, totpMatchStep, TotpReplayGuard } from '../src/auth/totp.js';
 import { SessionStore } from '../src/auth/session.js';
 import { LoginLimiter } from '../src/auth/limiter.js';
 
@@ -118,5 +118,45 @@ describe('LoginLimiter', () => {
     t = W + 1;
     l.attempt('fresh');
     expect(l.size()).toBe(1);
+  });
+});
+
+describe('csrfMatches', () => {
+  it('true only for the session csrf; false for wrong, empty, unknown or expired', () => {
+    let t = 0;
+    const s = new SessionStore(() => t);
+    const { id, csrf } = s.create();
+    expect(s.csrfMatches(id, csrf)).toBe(true);
+    expect(s.csrfMatches(id, csrf.slice(0, -1) + (csrf.endsWith('0') ? '1' : '0'))).toBe(false);
+    expect(s.csrfMatches(id, csrf.slice(1))).toBe(false);
+    expect(s.csrfMatches(id, '')).toBe(false);
+    expect(s.csrfMatches(id, undefined)).toBe(false);
+    expect(s.csrfMatches('nope', csrf)).toBe(false);
+    t = 12 * 3600_000;
+    expect(s.csrfMatches(id, csrf)).toBe(false);
+  });
+});
+
+describe('totpMatchStep + replay guard', () => {
+  const secret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+  const T = 1_700_000_000_000;
+  const step = Math.floor(T / 30_000);
+  const at = (ms: number) => authenticator.clone({ epoch: ms }).generate(secret);
+  it('returns the matched step for current and +-1, null otherwise', () => {
+    expect(totpMatchStep(secret, at(T), T)).toBe(step);
+    expect(totpMatchStep(secret, at(T - 30_000), T)).toBe(step - 1);
+    expect(totpMatchStep(secret, at(T + 30_000), T)).toBe(step + 1);
+    expect(totpMatchStep(secret, at(T + 60_000), T)).toBeNull();
+    expect(totpMatchStep(secret, 'abcdef', T)).toBeNull();
+    expect(totpMatchStep('', at(T), T)).toBeNull();
+  });
+  it('guard rejects a step <= the last accepted one', () => {
+    let last: number | null = null;
+    const g = new TotpReplayGuard(() => last, (s) => { last = s; });
+    expect(g.accept(100)).toBe(true);
+    expect(g.accept(100)).toBe(false);
+    expect(g.accept(99)).toBe(false);
+    expect(g.accept(101)).toBe(true);
+    expect(last).toBe(101);
   });
 });

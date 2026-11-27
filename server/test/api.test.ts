@@ -1,0 +1,378 @@
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
+import { authenticator } from 'otplib';
+import { WebSocket } from 'ws';
+import type { AddressInfo } from 'node:net';
+import type { FastifyInstance } from 'fastify';
+import { openDb } from '../src/db/index.js';
+import { Bus } from '../src/bus.js';
+import { buildApp, type AppDeps } from '../src/api/routes.js';
+import { SettingsService } from '../src/api/settings.js';
+import { LiveHub } from '../src/api/live.js';
+import { SessionStore } from '../src/auth/session.js';
+import { LoginLimiter } from '../src/auth/limiter.js';
+import { hashPassword } from '../src/auth/password.js';
+import { PRESET_LABELS } from '../src/commands/presets.js';
+import type { PtyStream } from '../src/commands/breakglass.js';
+import type { Cmd, CmdResult } from '../src/protocol.js';
+import type { Overview, StationDetail, SettingsView } from '../src/api/types.js';
+
+const SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+const APP_SECRET = 'test-app-secret-0123456789abcdef';
+const H = 3_600_000;
+let HASH = '';
+beforeAll(async () => { HASH = await hashPassword('pw'); });
+
+const name = (i: number) => `stb-${String(i).padStart(2, '0')}`;
+
+function seed(db: ReturnType<typeof openDb>, now: number): void {
+  const st = db.prepare('INSERT INTO stations(name, earnapp_uuid, token_hash, group_name, auto_repair) VALUES (?,?,?,?,?)');
+  const sm = db.prepare('INSERT INTO samples(station_id, ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active, earnapp_since_s) VALUES (?,?,?,?,?,?,?,?,?)');
+  const sn = db.prepare('INSERT INTO earn_snapshots(uuid, ts, earned, uptime_ms, ips_json) VALUES (?,?,?,?,?)');
+  const ip = db.prepare('INSERT INTO ip_history(station_id, ip, from_ts, to_ts) VALUES (?,?,?,NULL)');
+  for (let i = 1; i <= 45; i++) {
+    const id = Number(st.run(name(i), `u-${i}`, 'h', i <= 10 ? 'rumah' : null, i === 1 ? 1 : 0).lastInsertRowid);
+    const pub = i <= 2 ? '1.1.1.1' : `10.0.0.${i}`;
+    const lastTs = i === 4 ? now - 10 * 60_000 : now - 5_000; // stb-04 offline
+    sm.run(id, lastTs - 15_000, 10, 40, 1000, `192.168.1.${i}`, pub, 1, 100);
+    sm.run(id, lastTs, 12.5, 41, 1015, `192.168.1.${i}`, pub, i === 3 ? 0 : 1, 100); // stb-03 disconnected
+    sn.run(`u-${i}`, now - 23 * H, 1, 5000, '[]');
+    sn.run(`u-${i}`, now - H, 1.5, 6000, '[]');
+    ip.run(id, pub, now - 8 * 24 * H);
+  }
+  sn.run('ghost', now - H, 9, 1, '[]'); // dashboard device with no station mapping
+  db.prepare("INSERT INTO outages(station_id, from_ts, to_ts, cause, evidence_json, kind) VALUES (3, ?, NULL, 'oom', '[]', 'disconnected')").run(now - 20 * 60_000);
+  const up = db.prepare('INSERT INTO settings(key,value) VALUES(?,?)');
+  up.run('earnapp_session_status', 'valid');
+  up.run('earnapp_session_checked_at', String(now - 60_000));
+}
+
+interface Ctx { app: FastifyInstance; db: ReturnType<typeof openDb>; deps: AppDeps; sent: { station: string; msg: any }[] }
+let current: Ctx | null = null;
+
+function setup(over: Partial<AppDeps> = {}): Ctx {
+  const db = openDb(':memory:');
+  const now = Date.now();
+  seed(db, now);
+  const sent: { station: string; msg: any }[] = [];
+  const deps: AppDeps = {
+    db,
+    bus: new Bus(),
+    settings: new SettingsService(db, APP_SECRET),
+    sessions: new SessionStore(),
+    limiter: new LoginLimiter(5, 900_000),
+    auth: { passwordHash: HASH, totpSecret: SECRET },
+    send: async (station: string, cmd: Cmd): Promise<CmdResult> => ({ t: 'cmd_result', id: cmd.id, exit_code: 0, stdout: `out ${station}`, stderr: '', timed_out: false }),
+    stationSend: (station, msg) => { sent.push({ station, msg }); return true; },
+    repair: { manualRepair: vi.fn(async () => {}) },
+    live: new LiveHub(),
+    state: { unmapped: 1, repair: new Map([[name(3), 'held' as const]]) },
+    ...over,
+  };
+  const app = buildApp(deps);
+  current = { app, db, deps, sent };
+  return current;
+}
+
+afterEach(async () => {
+  if (current) { await current.app.close(); current.db.close(); current = null; }
+});
+
+async function login(app: FastifyInstance, headers: Record<string, string> = {}) {
+  const r = await app.inject({ method: 'POST', url: '/api/login', headers, payload: { password: 'pw', totp: authenticator.generate(SECRET) } });
+  expect(r.statusCode).toBe(200);
+  const c = r.cookies.find((x) => x.name === 'sid')!;
+  return { cookie: `sid=${c.value}`, csrf: (r.json() as { csrf: string }).csrf, res: r, raw: c };
+}
+
+describe('auth', () => {
+  it('GET /api/overview without session -> 401', async () => {
+    const { app } = setup();
+    const r = await app.inject({ method: 'GET', url: '/api/overview' });
+    expect(r.statusCode).toBe(401);
+    const bad = await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie: 'sid=deadbeef' } });
+    expect(bad.statusCode).toBe(401);
+  });
+
+  it('wrong password -> 401; after 5 failures from one IP -> 429 even with right credentials', async () => {
+    const { app, db } = setup();
+    for (let i = 0; i < 5; i++) {
+      const r = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'nope', totp: authenticator.generate(SECRET) } });
+      expect(r.statusCode).toBe(401);
+    }
+    const r = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw', totp: authenticator.generate(SECRET) } });
+    expect(r.statusCode).toBe(429);
+    const audits = db.prepare("SELECT COUNT(*) c FROM audit WHERE action='login_failed'").get() as { c: number };
+    expect(audits.c).toBe(5);
+  });
+
+  it('wrong TOTP -> 401; malformed body -> 400', async () => {
+    const { app } = setup();
+    const code = authenticator.generate(SECRET);
+    const wrong = String((Number(code) + 1) % 1_000_000).padStart(6, '0');
+    expect((await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw', totp: wrong } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/api/login', payload: { password: 1 } })).statusCode).toBe(400);
+  });
+
+  it('success sets an HttpOnly SameSite=Strict cookie and returns csrf; session works', async () => {
+    const { app } = setup();
+    const { cookie, csrf, raw } = await login(app);
+    expect(raw.httpOnly).toBe(true);
+    expect(raw.sameSite).toBe('Strict');
+    expect(raw.path).toBe('/');
+    expect(raw.secure).toBeFalsy();
+    expect(raw.maxAge).toBe(12 * 3600);
+    expect(csrf).toMatch(/^[0-9a-f]{64}$/);
+    const me = await app.inject({ method: 'GET', url: '/api/me', headers: { cookie } });
+    expect(me.json()).toEqual({ csrf });
+  });
+
+  it('a TOTP code cannot be replayed', async () => {
+    const { app } = setup();
+    const totp = authenticator.generate(SECRET);
+    expect((await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw', totp } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'pw', totp } })).statusCode).toBe(401);
+  });
+
+  it('cookie is Secure with COOKIE_SECURE, or behind https when trustProxy is on', async () => {
+    const a = setup({ cookieSecure: true });
+    expect((await login(a.app)).raw.secure).toBe(true);
+    await a.app.close(); a.db.close(); current = null;
+    const b = setup({ trustProxy: true });
+    expect((await login(b.app, { 'x-forwarded-proto': 'https' })).raw.secure).toBe(true);
+    await b.app.close(); b.db.close(); current = null;
+    const c = setup({ trustProxy: false });
+    expect((await login(c.app, { 'x-forwarded-proto': 'https' })).raw.secure).toBeFalsy();
+  });
+
+  it('logout destroys the session', async () => {
+    const { app } = setup();
+    const { cookie, csrf } = await login(app);
+    expect((await app.inject({ method: 'POST', url: '/api/logout', headers: { cookie, 'x-csrf-token': csrf } })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } })).statusCode).toBe(401);
+  });
+});
+
+describe('overview + station detail', () => {
+  it('returns the 45 mapped stations only, with kpis, attention, ip ranking and shared IPs', async () => {
+    const { app } = setup();
+    const { cookie } = await login(app);
+    const r = await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } });
+    expect(r.statusCode).toBe(200);
+    const o = r.json() as Overview;
+    expect(o.stations).toHaveLength(45);
+    expect(o.stations.map((s) => s.name)).not.toContain('ghost');
+    expect(o.unmapped).toBe(1);
+    expect(o.kpis.total).toBe(45);
+    expect(o.kpis.online).toBe(44);
+    expect(o.kpis.earnedToday).toBeGreaterThanOrEqual(0);
+    expect(o.kpis.sharedIpCount).toBe(1);
+    expect(o.session).toMatchObject({ status: 'valid' });
+    const s1 = o.stations.find((s) => s.name === 'stb-01')!;
+    expect(s1).toMatchObject({ status: 'earning', cpuPct: 12.5, tempC: 41, uptimeS: 1015, earnappUptimeMs: 6000, localIp: '192.168.1.1', publicIp: '1.1.1.1', sharedIp: true, autoRepair: true, group: 'rumah' });
+    expect(s1.earned24h).toBeCloseTo(0.5);
+    expect(o.stations.find((s) => s.name === 'stb-03')).toMatchObject({ status: 'disconnected', cause: 'oom' });
+    expect(o.stations.find((s) => s.name === 'stb-04')!.status).toBe('offline');
+    expect(o.attention.map((a) => a.name).sort()).toEqual(['stb-03', 'stb-04']);
+    const a3 = o.attention.find((a) => a.name === 'stb-03')!;
+    expect(a3).toMatchObject({ status: 'disconnected', cause: 'oom', repair: { auto: false, state: 'held' } });
+    expect(a3.durationMs).toBeGreaterThanOrEqual(20 * 60_000);
+    expect(o.sharedIps).toEqual([{ ip: '1.1.1.1', stations: ['stb-01', 'stb-02'] }]);
+    expect(o.ipRanking[0]).toMatchObject({ ip: '1.1.1.1' });
+    expect(o.ipRanking[0]!.earned7d).toBeCloseTo(1.0);
+  });
+
+  it('GET /api/stations/:name returns samples, ip history and outages; unknown -> 404', async () => {
+    const { app } = setup();
+    const { cookie } = await login(app);
+    const r = await app.inject({ method: 'GET', url: '/api/stations/stb-03', headers: { cookie } });
+    expect(r.statusCode).toBe(200);
+    const d = r.json() as StationDetail;
+    expect(d.station.name).toBe('stb-03');
+    expect(d.samples).toHaveLength(2);
+    expect(d.ipHistory).toEqual([expect.objectContaining({ ip: '10.0.0.3', to: null })]);
+    expect(d.outages).toEqual([expect.objectContaining({ cause: 'oom', to: null, kind: 'disconnected' })]);
+    expect((await app.inject({ method: 'GET', url: '/api/stations/nope', headers: { cookie } })).statusCode).toBe(404);
+  });
+
+  it('GET /api/presets returns PRESET_LABELS; GET /api/audit lists entries', async () => {
+    const { app } = setup();
+    const { cookie } = await login(app);
+    expect((await app.inject({ method: 'GET', url: '/api/presets', headers: { cookie } })).json()).toEqual(PRESET_LABELS);
+    const a = (await app.inject({ method: 'GET', url: '/api/audit?limit=10', headers: { cookie } })).json() as { action: string }[];
+    expect(a.map((x) => x.action)).toContain('login');
+  });
+});
+
+describe('commands', () => {
+  const body = { targets: ['stb-01', 'stb-02', 'stb-05'], spec: { kind: 'preset', name: 'status' }, timeoutS: 5 };
+
+  it('mutations without or with a wrong x-csrf-token -> 403', async () => {
+    const { app } = setup();
+    const { cookie, csrf } = await login(app);
+    expect((await app.inject({ method: 'POST', url: '/api/commands', headers: { cookie }, payload: { ...body, confirm: 3 } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: '/api/commands', headers: { cookie, 'x-csrf-token': csrf.slice(1) + 'a' }, payload: { ...body, confirm: 3 } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: { cookie }, payload: { idle_threshold_min: 60 } })).statusCode).toBe(403);
+  });
+
+  it('3 targets without confirm -> 409; invalid input -> 400', async () => {
+    const { app } = setup();
+    const { cookie, csrf } = await login(app);
+    const h = { cookie, 'x-csrf-token': csrf };
+    const r = await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: body });
+    expect(r.statusCode).toBe(409);
+    expect(r.json()).toMatchObject({ expected: 3 });
+    expect((await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: { ...body, spec: { kind: 'preset', name: 'rm_rf' }, confirm: 3 } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: { targets: [], spec: body.spec } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: '/api/commands', headers: h, payload: { targets: ['nope'], spec: body.spec } })).statusCode).toBe(400);
+  });
+
+  it('streams one NDJSON line per target and records the command', async () => {
+    const { app, db } = setup();
+    const { cookie, csrf } = await login(app);
+    const r = await app.inject({ method: 'POST', url: '/api/commands', headers: { cookie, 'x-csrf-token': csrf }, payload: { ...body, confirm: 3 } });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers['content-type']).toMatch(/application\/x-ndjson/);
+    const lines = r.body.trim().split('\n').map((l) => JSON.parse(l));
+    expect(lines).toHaveLength(3);
+    expect(lines.map((l) => l.station).sort()).toEqual(body.targets);
+    expect(lines[0].result).toMatchObject({ exit_code: 0 });
+    expect(db.prepare("SELECT COUNT(*) c FROM audit WHERE action='command'").get()).toEqual({ c: 1 });
+    expect(db.prepare('SELECT target_count, kind, body FROM commands').get()).toEqual({ target_count: 3, kind: 'preset', body: 'status' });
+    expect(db.prepare('SELECT COUNT(*) c FROM command_results').get()).toEqual({ c: 3 });
+  });
+
+  it('POST /api/repair starts manual repair per target -> 202', async () => {
+    const { app, deps, db } = setup();
+    const { cookie, csrf } = await login(app);
+    const r = await app.inject({ method: 'POST', url: '/api/repair', headers: { cookie, 'x-csrf-token': csrf }, payload: { targets: ['stb-03', 'stb-04'] } });
+    expect(r.statusCode).toBe(202);
+    expect(deps.repair.manualRepair).toHaveBeenCalledTimes(2);
+    expect(db.prepare("SELECT COUNT(*) c FROM audit WHERE action='manual_repair'").get()).toEqual({ c: 1 });
+    expect((await app.inject({ method: 'POST', url: '/api/repair', headers: { cookie, 'x-csrf-token': csrf }, payload: { targets: ['nope'] } })).statusCode).toBe(400);
+  });
+});
+
+describe('settings', () => {
+  it('cookie and telegram token are write-only; GET shows *_set flags and never the values', async () => {
+    const { app, db, deps } = setup();
+    const { cookie, csrf } = await login(app);
+    const h = { cookie, 'x-csrf-token': csrf };
+    const before = (await app.inject({ method: 'GET', url: '/api/settings', headers: { cookie } })).json() as SettingsView;
+    expect(before).toMatchObject({ cookie_set: false, telegram_token_set: false, idle_threshold_min: 90, session_provider: 'manual-cookie', auto_repair_global: false, auto_repair_kill_switch: false });
+    const SECRET_COOKIE = 'oauth-refresh-token=SUPERSECRETCOOKIEVALUE';
+    const put = await app.inject({ method: 'PUT', url: '/api/settings', headers: h, payload: {
+      earnapp_cookie: SECRET_COOKIE, telegram_token: '123:BOTTOKENVALUE', telegram_chat_id: '42',
+      idle_threshold_min: 120, auto_repair_global: true, session_provider: 'chrome-cdp', cdp_url: 'http://chrome:9222',
+      stations: [{ name: 'stb-05', auto_repair: true, group_name: 'gudang' }],
+    } });
+    expect(put.statusCode).toBe(200);
+    expect(put.body).not.toContain('SUPERSECRETCOOKIEVALUE');
+    const g = await app.inject({ method: 'GET', url: '/api/settings', headers: { cookie } });
+    expect(g.body).not.toContain('SUPERSECRETCOOKIEVALUE');
+    expect(g.body).not.toContain('BOTTOKENVALUE');
+    expect(g.json()).toMatchObject({ cookie_set: true, telegram_token_set: true, telegram_chat_id: '42', idle_threshold_min: 120, auto_repair_global: true, session_provider: 'chrome-cdp', cdp_url: 'http://chrome:9222' });
+    expect((g.json() as SettingsView).stations.find((s) => s.name === 'stb-05')).toEqual({ name: 'stb-05', auto_repair: true, group_name: 'gudang' });
+    const stored = (db.prepare("SELECT value FROM settings WHERE key='earnapp_cookie'").get() as { value: string }).value;
+    expect(stored).not.toContain('SUPERSECRET');
+    expect(deps.settings.cookie()).toBe(SECRET_COOKIE);
+    const audit = JSON.stringify(db.prepare("SELECT detail_json FROM audit WHERE action='settings'").all());
+    expect(audit).not.toContain('SUPERSECRET');
+    expect(audit).toContain('earnapp_cookie');
+  });
+
+  it('rejects invalid settings with 400', async () => {
+    const { app } = setup();
+    const { cookie, csrf } = await login(app);
+    const h = { cookie, 'x-csrf-token': csrf };
+    for (const payload of [{ idle_threshold_min: 0 }, { session_provider: 'x' }, { bogus: 1 }, { stations: [{ name: 'nope', auto_repair: true }] }]) {
+      expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: h, payload })).statusCode).toBe(400);
+    }
+  });
+});
+
+describe('websockets', () => {
+  async function listen(app: FastifyInstance): Promise<string> {
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    return `ws://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+  }
+  function rejected(url: string, headers: Record<string, string> = {}): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(url, { headers });
+      ws.on('unexpected-response', (_req, res) => { resolve(res.statusCode ?? 0); ws.terminate(); });
+      ws.on('open', () => { ws.close(); reject(new Error('upgrade was accepted')); });
+      ws.on('error', () => {});
+    });
+  }
+  function open(url: string, cookie: string): Promise<{ ws: WebSocket; frames: (string | Buffer)[]; closed: Promise<void> }> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(url, { headers: { cookie } });
+      const frames: (string | Buffer)[] = [];
+      const closed = new Promise<void>((r) => ws.on('close', () => r()));
+      ws.on('message', (d, isBinary) => frames.push(isBinary ? (d as Buffer) : d.toString()));
+      ws.on('open', () => resolve({ ws, frames, closed }));
+      ws.on('unexpected-response', (_q, res) => reject(new Error(`status ${res.statusCode}`)));
+    });
+  }
+  const until = async (fn: () => boolean) => { for (let i = 0; i < 200 && !fn(); i++) await new Promise((r) => setTimeout(r, 10)); };
+
+  it('unauthenticated upgrades to /terminal, /breakglass and /live are rejected with 401; foreign Origin with 403', async () => {
+    const { app } = setup();
+    const base = await listen(app);
+    expect(await rejected(`${base}/terminal/stb-01`)).toBe(401);
+    expect(await rejected(`${base}/breakglass/stb-01`)).toBe(401);
+    expect(await rejected(`${base}/live`)).toBe(401);
+    const { cookie } = await login(app);
+    expect(await rejected(`${base}/live`, { cookie, origin: 'https://evil.example' })).toBe(403);
+    expect(await rejected(`${base}/nope`, { cookie })).toBe(404);
+  });
+
+  it('/live pushes an overview on connect and relays broadcasts', async () => {
+    const { app, deps } = setup();
+    const base = await listen(app);
+    const { cookie } = await login(app);
+    const c = await open(`${base}/live`, cookie);
+    await until(() => c.frames.length > 0);
+    const first = JSON.parse(c.frames[0] as string);
+    expect(first.type).toBe('overview');
+    expect(first.data.stations).toHaveLength(45);
+    deps.live.broadcast({ type: 'status_change', station: 'stb-01', from: 'earning', to: 'offline', ts: 1 });
+    await until(() => c.frames.length > 1);
+    expect(JSON.parse(c.frames[1] as string)).toMatchObject({ type: 'status_change', station: 'stb-01' });
+    c.ws.close();
+  });
+
+  it('/terminal/:station bridges to the agent PTY', async () => {
+    const ctx = setup();
+    const base = await listen(ctx.app);
+    const { cookie } = await login(ctx.app);
+    const c = await open(`${base}/terminal/stb-01?cols=100&rows=30`, cookie);
+    await until(() => ctx.sent.length > 0);
+    const openMsg = ctx.sent[0]!;
+    expect(openMsg).toMatchObject({ station: 'stb-01', msg: { t: 'pty_open', cols: 100, rows: 30 } });
+    const sid = openMsg.msg.sid as string;
+    c.ws.send(Buffer.from('ls\n'));
+    c.ws.send(JSON.stringify({ t: 'resize', cols: 120, rows: 40 }));
+    await until(() => ctx.sent.length >= 3);
+    expect(ctx.sent[1]!.msg).toEqual({ t: 'pty_data', sid, data: Buffer.from('ls\n').toString('base64') });
+    expect(ctx.sent[2]!.msg).toEqual({ t: 'pty_resize', sid, cols: 120, rows: 40 });
+    ctx.deps.bus.emit('pty_data', 1, { t: 'pty_data', sid, data: Buffer.from('hello').toString('base64') });
+    await until(() => c.frames.length > 0);
+    expect(Buffer.from(c.frames[0] as Buffer).toString()).toBe('hello');
+    c.ws.close();
+    await until(() => ctx.sent.some((s) => s.msg.t === 'pty_close'));
+    expect(ctx.sent.at(-1)!.msg).toEqual({ t: 'pty_close', sid });
+  });
+
+  it('/breakglass/:station forwards onExit errors as a text frame, then closes', async () => {
+    const fake = (): PtyStream => ({
+      write: () => {}, resize: () => {}, close: () => {}, onData: () => {},
+      onExit: (cb) => { setTimeout(() => cb(null, new Error('spawn tailscale ENOENT')), 20); },
+    });
+    const { app } = setup({ openBreakGlass: fake });
+    const base = await listen(app);
+    const { cookie } = await login(app);
+    const c = await open(`${base}/breakglass/stb-01`, cookie);
+    await c.closed;
+    expect(c.frames).toContain('tailscale not available: spawn tailscale ENOENT');
+  });
+});

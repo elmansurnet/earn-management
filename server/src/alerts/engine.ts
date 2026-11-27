@@ -69,7 +69,7 @@ export class AlertEngine {
       out.push({ text: 'Sesi EarnApp kedaluwarsa, silakan login ulang.', items: [], onSent: () => { this.sessionPending = false; this.lastSession = this.o.now(); } });
     }
     for (const text of this.summaries) {
-      out.push({ text, items: [], onSent: () => { this.summaries.splice(this.summaries.indexOf(text), 1); } });
+      out.push({ text, items: [], onSent: () => { const i = this.summaries.indexOf(text); if (i >= 0) this.summaries.splice(i, 1); } });
     }
     const now = this.o.now();
     for (const kind of ['problem', 'recovery'] as const) {

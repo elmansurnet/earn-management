@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 
 export const SESSION_TTL_MS = 12 * 3600_000;
 
@@ -22,6 +22,14 @@ export class SessionStore {
       return null;
     }
     return { csrf: s.csrf };
+  }
+
+  /** Timing-safe comparison of a request's CSRF token with the session's. */
+  csrfMatches(id: string, token: string | undefined): boolean {
+    const s = this.get(id);
+    if (!s || typeof token !== 'string' || token.length === 0) return false;
+    const a = Buffer.from(s.csrf), b = Buffer.from(token);
+    return a.length === b.length && timingSafeEqual(a, b);
   }
 
   destroy(id: string): void {

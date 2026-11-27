@@ -1,0 +1,174 @@
+import type { Database } from 'better-sqlite3';
+import { ChromeCdpProvider, ManualCookieProvider, type EarnappDevice, type SessionHealth, type SessionProvider } from './earnapp/session.js';
+import { TelegramClient, type FetchLike } from './alerts/telegram.js';
+import { dispatch, type DispatchDeps } from './commands/dispatcher.js';
+import { recordTransition } from './analytics/outages.js';
+import type { Status } from './status.js';
+import type { Cause } from './analytics/cause.js';
+import type { Outcome, Preset } from './repair/ladder.js';
+import type { SettingsService } from './api/settings.js';
+import type { RuntimeState } from './api/overview.js';
+import { loadStationStates } from './api/stationState.js';
+import type { LiveMessage } from './api/types.js';
+
+/** Session provider chosen by the `session_provider` setting at every call (hot swap, no restart). */
+export class SwitchingProvider implements SessionProvider {
+  private cached: { key: string; p: SessionProvider } | null = null;
+
+  constructor(
+    private settings: SettingsService,
+    private make: { manual: () => SessionProvider; cdp: (url: string) => SessionProvider } = {
+      manual: () => new ManualCookieProvider(() => settings.cookie()),
+      cdp: (url) => new ChromeCdpProvider(url),
+    },
+  ) {}
+
+  private current(): SessionProvider {
+    const kind = this.settings.providerKind();
+    const url = this.settings.cdpUrl() ?? 'http://chrome:9222';
+    const key = kind === 'chrome-cdp' ? `cdp:${url}` : 'manual';
+    if (this.cached?.key !== key) this.cached = { key, p: kind === 'chrome-cdp' ? this.make.cdp(url) : this.make.manual() };
+    return this.cached.p;
+  }
+
+  fetchDevices(): Promise<EarnappDevice[]> { return this.current().fetchDevices(); }
+  health(): Promise<SessionHealth> { return this.current().health(); }
+}
+
+/** Telegram send using the current token/chat from settings; a no-op while Telegram is not configured. */
+export function telegramSender(settings: SettingsService, fetchImpl?: FetchLike): (text: string) => Promise<void> {
+  return async (text) => {
+    const t = settings.telegram();
+    if (!t) return;
+    await new TelegramClient(t.token, t.chatId, fetchImpl).send(text);
+  };
+}
+
+/** Returns a runner that executes jobs one at a time, in call order (a failed job does not block later ones). */
+export function serialize(): <T>(job: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(job: () => Promise<T>) => {
+    const p = tail.then(job, job);
+    tail = p.catch(() => {});
+    return p;
+  };
+}
+
+/** Milliseconds from `now` until the next occurrence of `hour`:00 server-local time (strictly in the future). */
+export function msUntilNextLocal(hour: number, now: number): number {
+  const d = new Date(now);
+  d.setHours(hour, 0, 0, 0);
+  if (d.getTime() <= now) d.setDate(d.getDate() + 1);
+  return d.getTime() - now;
+}
+
+/** Runs `fn` every day at `hour`:00 local time via a setTimeout chain (DST-safe). Returns a cancel function. */
+export function scheduleDaily(hour: number, fn: () => unknown, now: () => number = Date.now): () => void {
+  let timer: NodeJS.Timeout;
+  const arm = () => {
+    timer = setTimeout(() => {
+      try { void Promise.resolve(fn()).catch(() => {}); } catch { /* keep the chain alive */ }
+      arm();
+    }, msUntilNextLocal(hour, now()));
+  };
+  arm();
+  return () => clearTimeout(timer);
+}
+
+/** RepairController `run`: one preset on one station through the audited dispatcher; throws on failure. */
+export function makeRepairRun(deps: DispatchDeps, timeoutS = 60): (station: string, preset: Preset) => Promise<void> {
+  return async (station, preset) => {
+    for await (const item of dispatch([station], { kind: 'preset', name: preset }, { timeoutS }, deps)) {
+      const r = item.result;
+      if ('error' in r) throw new Error(r.error);
+      if (r.exit_code !== 0) throw new Error(`exit ${r.exit_code}: ${r.stderr.slice(0, 200)}`);
+    }
+  };
+}
+
+export const MASS_OUTAGE_MIN = 5;
+export const MASS_OUTAGE_WINDOW_MS = 2 * 60_000;
+
+export interface TrackerDeps {
+  db: Database;
+  settings: SettingsService;
+  alerts: { report(station: string, status: Status | 'ok', cause?: Cause): void; sessionExpired(): void };
+  repair: { onDisconnected(station: string, cause: Cause): Promise<Outcome>; onRecovered(station: string): void };
+  live: { broadcast(msg: LiveMessage): void };
+  state: RuntimeState;
+  now?: () => number;
+  log?: (msg: string) => void;
+}
+
+const isBad = (s: Status) => s === 'disconnected' || s === 'offline';
+
+/**
+ * Detects station status transitions (run after every poll and on a short interval for
+ * offline detection) and fans them out: outage record, Telegram alerts, auto repair, live feed.
+ */
+export class StatusTracker {
+  private prev = new Map<string, { status: Status; since: number; cause?: Cause }>();
+  private now: () => number;
+
+  constructor(private d: TrackerDeps) { this.now = d.now ?? Date.now; }
+
+  /** Resolves once the auto-repair decisions triggered by this evaluation have settled. */
+  async evaluate(): Promise<void> {
+    const now = this.now();
+    const session = this.d.settings.session();
+    if (session.status === 'expired') this.d.alerts.sessionExpired();
+    const fresh = session.status === 'valid';
+    const pending: Promise<void>[] = [];
+    const states = loadStationStates(this.d.db, now, this.d.settings.idleThresholdMs(), fresh);
+    for (const s of states) {
+      if (!s.last) continue; // never sampled: no outage, nothing to report
+      let cause: Cause | undefined;
+      try {
+        recordTransition(this.d.db, s.id, s.status, now, s.uptimeResets, s.fromTs, !fresh);
+        if (isBad(s.status)) {
+          const o = this.d.db.prepare('SELECT cause FROM outages WHERE station_id=? AND to_ts IS NULL ORDER BY from_ts DESC LIMIT 1').get(s.id) as { cause: Cause | null } | undefined;
+          cause = o?.cause ?? undefined;
+        }
+      } catch (e) {
+        this.log(`status tracking: outage update failed for ${s.name}: ${(e as Error).message}`);
+      }
+      const before = this.prev.get(s.name);
+      if (before?.status === s.status) continue;
+      this.prev.set(s.name, { status: s.status, since: now, cause });
+      if (!before && !isBad(s.status)) continue; // first sight of a healthy station
+      const wasBad = before ? isBad(before.status) : false;
+      this.d.live.broadcast({ type: 'status_change', station: s.name, from: before?.status ?? null, to: s.status, ...(cause ? { cause } : {}), ts: now });
+      if (isBad(s.status)) {
+        this.d.alerts.report(s.name, s.status, cause);
+        if (s.status === 'disconnected') pending.push(this.repair(s.name, cause ?? 'unknown'));
+      } else if (wasBad) {
+        this.d.state.repair.delete(s.name);
+        this.d.alerts.report(s.name, 'ok');
+        this.d.repair.onRecovered(s.name);
+      }
+    }
+    await Promise.all(pending);
+  }
+
+  private async repair(name: string, cause: Cause): Promise<void> {
+    try {
+      const outcome = await this.d.repair.onDisconnected(name, cause);
+      const cur = this.prev.get(name);
+      if (cur && isBad(cur.status)) this.d.state.repair.set(name, outcome);
+    } catch (e) {
+      this.log(`status tracking: repair failed for ${name}: ${(e as Error).message}`);
+    }
+  }
+
+  /** >= 5 stations went disconnected/offline with cause link_down/dns_fail within the last 2 minutes. */
+  massOutage(): boolean {
+    const t = this.now() - MASS_OUTAGE_WINDOW_MS;
+    let n = 0;
+    for (const v of this.prev.values()) {
+      if (isBad(v.status) && (v.cause === 'link_down' || v.cause === 'dns_fail') && v.since >= t) n++;
+    }
+    return n >= MASS_OUTAGE_MIN;
+  }
+
+  private log(msg: string): void { (this.d.log ?? ((m) => console.error(m)))(msg); }
+}

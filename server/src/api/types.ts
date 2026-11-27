@@ -1,0 +1,119 @@
+/**
+ * JSON shapes of the HTTP/WS API. The UI (web/) mirrors these types; keep them in sync.
+ * Timestamps are epoch milliseconds.
+ */
+import type { Status } from '../status.js';
+import type { Cause } from '../analytics/cause.js';
+import type { Outcome } from '../repair/ladder.js';
+import type { CmdResult } from '../protocol.js';
+
+export type { Status, Cause, Outcome };
+
+export interface Kpis {
+  /** Stations not offline. */
+  online: number;
+  /** Mapped stations (rows of `stations`). */
+  total: number;
+  /** Sum of positive dashboard `earned` deltas since local midnight. */
+  earnedToday: number;
+  /** Mean dashboard uptime (ms) over stations that have a snapshot; 0 when none. */
+  avgEarnappUptimeMs: number;
+  /** Mean STB uptime (s) over online stations; 0 when none. */
+  avgStbUptimeS: number;
+  idle: number;
+  /** Number of public IPs currently used by two or more online stations. */
+  sharedIpCount: number;
+}
+
+export interface StationRow {
+  name: string;
+  status: Status;
+  cpuPct: number | null;
+  tempC: number | null;
+  uptimeS: number | null;
+  earnappUptimeMs: number | null;
+  localIp: string | null;
+  publicIp: string | null;
+  earned24h: number;
+  sharedIp: boolean;
+  cause?: Cause;
+  autoRepair: boolean;
+  group?: string;
+}
+
+export interface AttentionItem {
+  name: string;
+  status: 'disconnected' | 'offline';
+  cause?: Cause;
+  /** Start of the open outage, if one is recorded. */
+  since: number | null;
+  durationMs: number | null;
+  repair: { auto: boolean; state?: Outcome };
+}
+
+export interface Overview {
+  ts: number;
+  kpis: Kpis;
+  stations: StationRow[];
+  /** Dashboard devices with no matching station (not listed in `stations`). */
+  unmapped: number;
+  attention: AttentionItem[];
+  ipRanking: { ip: string; earned7d: number }[];
+  sharedIps: { ip: string; stations: string[] }[];
+  session: { status: 'valid' | 'expired' | 'error'; checkedAt: number | null };
+}
+
+export interface SamplePoint {
+  ts: number; cpuPct: number | null; tempC: number | null; uptimeS: number | null; earnappActive: boolean;
+}
+
+export interface StationDetail {
+  station: StationRow;
+  /** Raw samples of the last 24 h, oldest first. */
+  samples: SamplePoint[];
+  ipHistory: { ip: string; from: number; to: number | null }[];
+  outages: { from: number; to: number | null; cause: Cause | null; kind: Status | null; evidence: { ts: number; kind: string }[] }[];
+  /** Agent events of the last 24 h, newest first. */
+  events: { ts: number; kind: string; detail: string | null }[];
+}
+
+export type SessionProviderKind = 'chrome-cdp' | 'manual-cookie';
+
+export interface SettingsView {
+  session_provider: SessionProviderKind;
+  cdp_url: string | null;
+  cookie_set: boolean;
+  telegram_token_set: boolean;
+  telegram_chat_id: string | null;
+  enroll_token_set: boolean;
+  idle_threshold_min: number;
+  auto_repair_global: boolean;
+  auto_repair_kill_switch: boolean;
+  auto_repair_groups: string[];
+  stations: { name: string; auto_repair: boolean; group_name: string | null }[];
+}
+
+/** PUT /api/settings body: every field optional; `null` clears a value. Secrets are write-only. */
+export interface SettingsPatch {
+  session_provider?: SessionProviderKind;
+  cdp_url?: string | null;
+  earnapp_cookie?: string | null;
+  telegram_token?: string | null;
+  telegram_chat_id?: string | null;
+  enroll_token?: string | null;
+  idle_threshold_min?: number;
+  auto_repair_global?: boolean;
+  auto_repair_kill_switch?: boolean;
+  auto_repair_groups?: string[];
+  stations?: { name: string; auto_repair?: boolean; group_name?: string | null }[];
+}
+
+/** One NDJSON line of POST /api/commands. */
+export interface CommandLine { station: string; result: CmdResult | { error: string } }
+
+export interface AuditEntry { id: number; ts: number; action: string; detail: unknown }
+
+/** Messages pushed on the /live WebSocket. */
+export type LiveMessage =
+  | { type: 'overview'; data: Overview }
+  | { type: 'status_change'; station: string; from: Status | null; to: Status; cause?: Cause; ts: number };
