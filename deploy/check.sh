@@ -40,9 +40,11 @@ else
 fi
 check "compose: no 0.0.0.0 binding (outside comments)" bash -c "! grep -v '^[[:space:]]*#' $C | grep -q '0\.0\.0\.0'"
 if command -v docker >/dev/null 2>&1; then
-  TAILSCALE_IP=100.64.0.1 check "docker compose config" docker compose -f $C config
+  TAILSCALE_IP=100.64.0.1 NOVNC_PASSWORD=x check "docker compose config" docker compose -f $C config
+  if TAILSCALE_IP=100.64.0.1 NOVNC_PASSWORD= docker compose -f $C config >/dev/null 2>&1; then fail "compose fails closed without NOVNC_PASSWORD"; else pass "compose fails closed without NOVNC_PASSWORD"; fi
 else
   skip "docker compose config (docker not installed)"
+  skip "compose fails closed without NOVNC_PASSWORD (docker not installed)"
 fi
 
 # ---- systemd ----
@@ -186,6 +188,25 @@ rm -rf "$TD"
 check "install.sh --help shows --token-file" bash -c "bash $I --help | grep -q -- --token-file"
 check "install.sh: token-file mode check" has $I 'stat -c .%a. "\$TOKEN_FILE"'
 check "install.sh: token-file first-line read" has $I 'read -r TOKEN < "\$TOKEN_FILE"'
+
+# ---- round 2 ----
+check "server unit: After tailscaled.service" has $S '^After=.*network-online.target.*tailscaled.service|^After=.*tailscaled.service.*network-online.target'
+check "server unit: Wants tailscaled.service" has $S '^Wants=.*tailscaled.service'
+check "README: tailscale set --operator=earnapp-mgmt" has $R 'tailscale set --operator=earnapp-mgmt'
+check "README: ufw IPV6=yes" has $R 'IPV6=yes'
+check "README: origin-pull CA doc URL + file" bash -c "grep -q 'developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/' $R && grep -q 'origin-pull-ca.pem' $R && grep -q '/etc/nginx/cloudflare-origin-pull-ca.pem' $R"
+check "install.sh: token-file rejects world-writable (mask 022)" has $I '8#022'
+check "install.sh: token-file owner check" has $I 'stat -c .%u. "\$TOKEN_FILE"'
+TD=$(mktemp -d); printf 'FileTok3nValue
+' > "$TD/tok"; chmod 600 "$TD/tok"
+if [ "$(stat -c %a "$TD/tok")" = 600 ]; then
+  chmod 620 "$TD/tok"
+  OUT=$(bash $I --dry-run --server ws://100.64.0.1:3000/agent --token-file "$TD/tok" --station stb-02 2>&1); RC=$?
+  if [ $RC -ne 0 ] && echo "$OUT" | grep -qi 'writable|readable'; then pass "install.sh: rejects group-writable token file"; else fail "install.sh: rejects group-writable token file"; fi
+else
+  skip "install.sh token-file writable test (filesystem does not honour chmod)"
+fi
+rm -rf "$TD"
 
 # ---- docs / env / helper ----
 check "README: swap, tailscale, TRUST_PROXY_HOPS, sqlite3 .backup" bash -c "grep -qi swap deploy/README.md && grep -qi tailscale deploy/README.md && grep -q TRUST_PROXY_HOPS deploy/README.md && grep -q '\.backup' deploy/README.md"

@@ -65,6 +65,7 @@ journalctl -u earnapp-mgmt -f
 ## 5. Tailscale + Chrome (Docker)
 ```bash
 curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up
+sudo tailscale set --operator=earnapp-mgmt   # break-glass menjalankan `tailscale ssh` sebagai user earnapp-mgmt; tanpa ini CLI menolak user non-root
 tailscale ip -4          # catat IP 100.x.y.z VPS
 cd /opt/earnapp-management/deploy && cp .env.example .env && nano .env   # isi TAILSCALE_IP dan NOVNC_PASSWORD (acak panjang)
 docker compose up -d
@@ -102,6 +103,8 @@ shred -u token.txt   # setelah selesai
 
 ## 9. Firewall (ufw)
 ```bash
+# aturan IPv6 Cloudflare hanya berlaku bila IPv6 aktif: set IPV6=yes di /etc/default/ufw (lalu `sudo ufw disable && sudo ufw enable` bila ufw sudah aktif)
+sudo sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw
 sudo ufw default deny incoming
 sudo ufw allow 22/tcp
 # 80/443 HANYA dari IP Cloudflare (tanpa ini, akses langsung ke IP VPS melewati Cloudflare Access
@@ -114,7 +117,7 @@ sudo ufw allow in on tailscale0 to any port 3000 proto tcp
 sudo ufw allow in on tailscale0 to any port 6080 proto tcp
 sudo ufw enable
 ```
-Daftar IP Cloudflare berubah sesekali: ulangi loop di atas secara berkala (mis. bulanan via cron) dan hapus aturan lama bila perlu. Tambahan/alternatif: aktifkan **Authenticated Origin Pulls** (Cloudflare -> SSL/TLS -> Origin Server), unduh sertifikat CA Cloudflare (`origin-pull-ca.pem`) ke VPS, lalu di `server{}` aaPanel:
+Daftar IP Cloudflare berubah sesekali: ulangi loop di atas secara berkala (mis. bulanan via cron) dan hapus aturan lama bila perlu. Tambahan/alternatif: aktifkan **Authenticated Origin Pulls** (Cloudflare -> SSL/TLS -> Origin Server), unduh sertifikat CA Cloudflare `origin-pull-ca.pem` dari dokumentasi resmi (https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/), simpan di VPS sebagai `/etc/nginx/cloudflare-origin-pull-ca.pem` (readable oleh nginx), lalu di `server{}` aaPanel:
 ```nginx
 ssl_client_certificate /etc/nginx/cloudflare-origin-pull-ca.pem;
 ssl_verify_client on;
@@ -153,3 +156,4 @@ Jalankan `bash deploy/check.sh` setelah mengubah berkas deploy.
 - [ ] `/etc/earnapp-mgmt.env` dan `/etc/earnapp-agent.env` mode 600; tidak ada secret di repo.
 - [ ] `LOGIN_ALLOWLIST_CIDRS` (opsional) hanya bila IP rumah/kantor statis.
 - [ ] Backup SQLite terjadwal dan pernah diuji restore.
+- [ ] Trade-off sadar: `tailscale set --operator=earnapp-mgmt` memberi user server hak mengendalikan tailscale (dibutuhkan break-glass); jaga akses user itu dan batasi dengan Tailscale ACL.

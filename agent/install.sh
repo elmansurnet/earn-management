@@ -48,6 +48,13 @@ if [ -n "$TOKEN_FILE" ]; then
   if [ $(( 8#$perm & 8#044 )) -ne 0 ]; then
     die "token file $TOKEN_FILE is group/world readable (mode $perm); run: chmod 600 $TOKEN_FILE"
   fi
+  if [ $(( 8#$perm & 8#022 )) -ne 0 ]; then
+    die "token file $TOKEN_FILE is group/world writable (mode $perm); run: chmod 600 $TOKEN_FILE"
+  fi
+  owner="$(stat -c '%u' "$TOKEN_FILE" 2>/dev/null || echo -1)"
+  if [ "$owner" != "$(id -u)" ] && [ "$owner" != "0" ]; then
+    die "token file $TOKEN_FILE must be owned by the invoking user or root"
+  fi
   IFS= read -r TOKEN < "$TOKEN_FILE" || true
   TOKEN="${TOKEN//[[:space:]]/}"
 fi
