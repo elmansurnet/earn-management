@@ -1,0 +1,7 @@
+node_modules/
+data/
+.superpowers/
+*.db
+*.db-wal
+*.db-shm
+dist/
