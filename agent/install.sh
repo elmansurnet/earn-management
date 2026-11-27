@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Installs the EarnApp Management agent on an STB (arm64, systemd).
+set -euo pipefail
+
+SERVER="" TOKEN="" STATION="" BINARY="" DRY=0
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE=/etc/earnapp-agent.env
+BIN_DEST=/usr/local/bin/earnapp-agent
+UNIT_DEST=/etc/systemd/system/earnapp-agent.service
+
+usage() {
+  cat <<'USAGE'
+Usage: install.sh --server <ws[s]://host:port/agent> --token <enroll-token> --station <name> [options]
+
+Required:
+  --server URL     agent WebSocket URL, must start with ws:// or wss://
+  --token TOKEN    enroll token (Settings page of the dashboard)
+  --station NAME   station name, [A-Za-z0-9._-], 1-64 chars
+
+Options:
+  --binary PATH    arm64 agent binary (default: ./earnapp-agent-linux-arm64 next to this script)
+  --dry-run        print what would be done; change nothing (works as non-root)
+  -h, --help       show this help
+USAGE
+}
+
+die() { echo "install.sh: $*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --server) [ $# -ge 2 ] || die "--server needs a value"; SERVER="$2"; shift 2 ;;
+    --token) [ $# -ge 2 ] || die "--token needs a value"; TOKEN="$2"; shift 2 ;;
+    --station) [ $# -ge 2 ] || die "--station needs a value"; STATION="$2"; shift 2 ;;
+    --binary) [ $# -ge 2 ] || die "--binary needs a value"; BINARY="$2"; shift 2 ;;
+    --dry-run) DRY=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; die "unknown option: $1" ;;
+  esac
+done
+
+missing=""
+[ -n "$SERVER" ] || missing="$missing --server"
+[ -n "$TOKEN" ] || missing="$missing --token"
+[ -n "$STATION" ] || missing="$missing --station"
+if [ -n "$missing" ]; then usage >&2; die "missing required option(s):$missing"; fi
+
+station_re='^[A-Za-z0-9._-]{1,64}$'
+url_re='^wss?://[A-Za-z0-9._:/?=&%@~+-]+$'
+token_re='^[A-Za-z0-9._~+/=:-]+$'
+[[ "$STATION" =~ $station_re ]] || die "invalid --station: use 1-64 chars of A-Z a-z 0-9 . _ -"
+[[ "$SERVER" =~ $url_re ]] || die "invalid --server: URL must start with ws:// or wss:// and contain no spaces/quotes"
+[[ "$TOKEN" =~ $token_re ]] || die "invalid --token: only A-Z a-z 0-9 . _ ~ + / = : - allowed"
+
+[ -n "$BINARY" ] || BINARY="$SCRIPT_DIR/earnapp-agent-linux-arm64"
+
+if [ "$DRY" -eq 1 ]; then
+  echo "[dry-run] real run requires root (id -u = 0); current uid: $(id -u)"
+  echo "[dry-run] would install binary: $BINARY -> $BIN_DEST (mode 755)"
+  echo "[dry-run] would write $ENV_FILE (mode 600) with:"
+  echo "SERVER_URL=$SERVER"
+  echo "TOKEN=***"
+  echo "STATION=$STATION"
+  echo "[dry-run] would install $SCRIPT_DIR/earnapp-agent.service -> $UNIT_DEST"
+  echo "[dry-run] would run: systemctl daemon-reload && systemctl enable --now earnapp-agent"
+  exit 0
+fi
+
+[ "$(id -u)" -eq 0 ] || die "must run as root (try: sudo bash install.sh ...)"
+command -v systemctl >/dev/null 2>&1 || die "systemctl not found (systemd required)"
+[ -f "$BINARY" ] || die "agent binary not found: $BINARY (use --binary)"
+[ -f "$SCRIPT_DIR/earnapp-agent.service" ] || die "earnapp-agent.service not found next to install.sh"
+
+install -m 755 "$BINARY" "$BIN_DEST"
+(
+  umask 077
+  tmp="$(mktemp "${ENV_FILE}.XXXXXX")"
+  printf 'SERVER_URL=%s\nTOKEN=%s\nSTATION=%s\n' "$SERVER" "$TOKEN" "$STATION" > "$tmp"
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$ENV_FILE"
+)
+install -m 644 "$SCRIPT_DIR/earnapp-agent.service" "$UNIT_DEST"
+systemctl daemon-reload
+systemctl enable --now earnapp-agent
+echo "earnapp-agent installed for station '$STATION'. Status: systemctl status earnapp-agent"

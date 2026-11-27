@@ -1,0 +1,14 @@
+[Unit]
+Description=EarnApp Management agent (runs as root: executes root commands by design)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/earnapp-agent.env
+ExecStart=/usr/local/bin/earnapp-agent
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

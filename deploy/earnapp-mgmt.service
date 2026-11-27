@@ -1,0 +1,23 @@
+[Unit]
+Description=EarnApp Management server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=earnapp-mgmt
+Group=earnapp-mgmt
+WorkingDirectory=/opt/earnapp-management/server
+EnvironmentFile=/etc/earnapp-mgmt.env
+ExecStart=/usr/bin/node dist/main.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/earnapp-mgmt
+MemoryMax=600M
+
+[Install]
+WantedBy=multi-user.target

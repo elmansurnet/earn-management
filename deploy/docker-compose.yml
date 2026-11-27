@@ -1,0 +1,45 @@
+# Chrome (Google/EarnApp login session) for the CDP session provider.
+# The server runs on the HOST (systemd); only Chrome runs in Docker.
+#
+# Network design (simplest correct one):
+#  - One default bridge network, so Chrome has outbound internet access.
+#    (An `internal: true` network would cut Chrome off from the internet.)
+#  - Chromium listens for CDP on 127.0.0.1:9222 INSIDE the container. The `cdp-proxy`
+#    sidecar (same network namespace) re-exposes it on container port 9223.
+#  - CDP is published to the host ONLY as 127.0.0.1:9222 (never 0.0.0.0 / public IP),
+#    so only processes on the VPS (the server) can reach it.
+#    Settings page -> cdp_url = http://127.0.0.1:9222
+#  - noVNC/web UI (port 3000) is published only on the Tailscale IP: TAILSCALE_IP=100.x.y.z in deploy/.env
+services:
+  chrome:
+    image: lscr.io/linuxserver/chromium:latest
+    container_name: earnapp-chrome
+    restart: unless-stopped
+    mem_limit: 1g
+    shm_size: "1gb"
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: "Asia/Jakarta"
+      CHROME_CLI: "--remote-debugging-port=9222"
+    volumes:
+      - chrome-profile:/config
+    ports:
+      - "${TAILSCALE_IP:?set-TAILSCALE_IP-in-deploy-dotenv}:3000:3000"
+      - "127.0.0.1:9222:9223"
+
+  # Forwards container 0.0.0.0:9223 -> Chromium's loopback-only 127.0.0.1:9222 (shares chrome's netns).
+  cdp-proxy:
+    image: alpine/socat:latest
+    container_name: earnapp-cdp-proxy
+    restart: unless-stopped
+    network_mode: "service:chrome"
+    mem_limit: 32m
+    command: TCP-LISTEN:9223,fork,reuseaddr TCP:127.0.0.1:9222
+    depends_on:
+      - chrome
+
+volumes:
+  chrome-profile:
