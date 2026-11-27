@@ -1,0 +1,143 @@
+import type Database from 'better-sqlite3';
+import type { Cause } from '../analytics/cause.js';
+
+export type Preset = 'restart_earnapp' | 'reboot';
+export type Outcome = 'started' | 'held' | 'skipped' | 'exhausted';
+
+export const WAIT_MS = 5 * 60_000;
+export const COOLDOWN_MS = 10 * 60_000;
+export const WINDOW_MS = 24 * 3_600_000;
+export const MAX_ATTEMPTS = 3;
+
+export interface RepairOpts {
+  run: (station: string, preset: Preset) => Promise<void>;
+  now: () => number;
+  isAuto: (station: string) => boolean;
+  killSwitch: () => boolean;
+  massOutage: () => boolean;
+  db: Database.Database;
+  sleep?: (ms: number) => Promise<void>;
+  notify?: (station: string, message: string) => void;
+  log?: (msg: string) => void;
+}
+
+interface Active { cancelled: boolean; wake: () => void; done: Promise<void> }
+
+export class RepairController {
+  private active = new Map<string, Active>();
+  private sleep: (ms: number) => Promise<void>;
+
+  constructor(private o: RepairOpts) {
+    this.sleep = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  private log(msg: string): void {
+    try { (this.o.log ?? ((m) => console.warn(m)))(msg); } catch { /* ignore */ }
+  }
+  private notify(station: string, msg: string): void {
+    try { this.o.notify?.(station, msg); } catch { /* ignore */ }
+  }
+
+  private key(station: string): string { return `repair_attempts:${station}`; }
+
+  /** Attempt timestamps within the last 24 h (older entries pruned). */
+  private attempts(station: string): number[] {
+    const cutoff = this.o.now() - WINDOW_MS;
+    try {
+      const row = this.o.db.prepare('SELECT value FROM settings WHERE key = ?').get(this.key(station)) as { value: string } | undefined;
+      const arr = row ? (JSON.parse(row.value) as unknown) : [];
+      return Array.isArray(arr) ? arr.filter((x): x is number => typeof x === 'number' && x > cutoff) : [];
+    } catch { return []; }
+  }
+  private recordAttempt(station: string): void {
+    const arr = [...this.attempts(station), this.o.now()];
+    try {
+      this.o.db.prepare('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .run(this.key(station), JSON.stringify(arr));
+    } catch (e) { this.log(`repair: persist failed for ${station}: ${(e as Error).message}`); }
+  }
+
+  async onDisconnected(station: string, cause: Cause): Promise<Outcome> {
+    try {
+      if (this.o.killSwitch()) return 'skipped';
+      if (!this.o.isAuto(station)) return 'skipped';
+      if (cause === 'link_down' || cause === 'dns_fail' || this.o.massOutage()) return 'held';
+      if (this.active.has(station)) return 'skipped';
+      const att = this.attempts(station);
+      if (att.length >= MAX_ATTEMPTS) {
+        this.notify(station, `${station}: perbaikan otomatis habis (${MAX_ATTEMPTS}x dalam 24 jam), perlu cek manual`);
+        return 'exhausted';
+      }
+      if (att.length && this.o.now() - Math.max(...att) < COOLDOWN_MS) return 'skipped';
+      this.recordAttempt(station);
+      await this.start(station);
+      return 'started';
+    } catch (e) {
+      this.log(`repair: onDisconnected failed for ${station}: ${(e as Error).message}`);
+      return 'skipped';
+    }
+  }
+
+  onRecovered(station: string): void {
+    const a = this.active.get(station);
+    if (a) { a.cancelled = true; a.wake(); }
+  }
+
+  /**
+   * Manual repair runs the same ladder but deliberately ignores isAuto, the
+   * cooldown, the attempt limit, the kill switch, and the held conditions
+   * (the operator explicitly asked). It does not consume the auto attempt budget.
+   * Resolves when the whole ladder has finished.
+   */
+  async manualRepair(station: string): Promise<void> {
+    try {
+      if (this.active.has(station)) return;
+      await this.start(station);
+      await this.whenIdle(station);
+    } catch (e) {
+      this.log(`repair: manualRepair failed for ${station}: ${(e as Error).message}`);
+    }
+  }
+
+  /** Resolves once any ladder in progress for the station has finished. */
+  async whenIdle(station: string): Promise<void> {
+    await this.active.get(station)?.done;
+  }
+
+  /** Runs the restart step, then continues the rest of the ladder in background. */
+  private async start(station: string): Promise<void> {
+    let finish!: () => void;
+    const a: Active = { cancelled: false, wake: () => {}, done: new Promise<void>((r) => { finish = r; }) };
+    this.active.set(station, a);
+    try {
+      await this.step(station, 'restart_earnapp');
+    } catch (e) {
+      this.active.delete(station);
+      finish();
+      throw e;
+    }
+    void this.rest(station, a).finally(() => {
+      if (this.active.get(station) === a) this.active.delete(station);
+      finish();
+    });
+  }
+
+  private async step(station: string, preset: Preset): Promise<void> {
+    try { await this.o.run(station, preset); } catch (e) {
+      this.log(`repair: ${preset} failed for ${station}: ${(e as Error).message}`);
+    }
+  }
+
+  private async rest(station: string, a: Active): Promise<void> {
+    try {
+      const cancelled = new Promise<void>((r) => { a.wake = r; });
+      if (a.cancelled) return;
+      await Promise.race([this.sleep(WAIT_MS), cancelled]);
+      if (a.cancelled) return;
+      await this.step(station, 'reboot');
+      this.notify(station, `${station}: restart EarnApp dan reboot sudah dicoba tetapi belum pulih`);
+    } catch (e) {
+      this.log(`repair: ladder error for ${station}: ${(e as Error).message}`);
+    }
+  }
+}
