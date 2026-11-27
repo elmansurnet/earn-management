@@ -94,7 +94,9 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
         if (id === null) return reject();
         stationId = id;
         stationName = msg.station;
+        const old = connected.get(msg.station);
         connected.set(msg.station, ws);
+        if (old && old !== ws) old.close(4000, 'replaced');
         bus.emit('station_connected', id);
         return;
       }
@@ -131,7 +133,12 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
 
     ws.on('close', () => {
       clearTimeout(helloTimer);
-      if (stationName !== null && connected.get(stationName) === ws) connected.delete(stationName); if (stationId !== null) bus.emit('station_disconnected', stationId); });
+      if (stationName === null || stationId === null) return;
+      // Only the socket still registered for this station may unregister it / report it offline.
+      if (connected.get(stationName) !== ws) return;
+      connected.delete(stationName);
+      bus.emit('station_disconnected', stationId);
+    });
     ws.on('error', () => ws.terminate());
   }
 }

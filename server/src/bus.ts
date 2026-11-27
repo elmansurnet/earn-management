@@ -11,4 +11,9 @@ export interface BusEvents {
   poll: [info: { ts: number; mapped: number; unmapped: number; unmappedTitles: string[] }];
 }
 
-export class Bus extends EventEmitter<BusEvents> {}
+export class Bus extends EventEmitter<BusEvents> {
+  constructor() {
+    super();
+    this.setMaxListeners(0); // many concurrent cmd_result / pty_data listeners are expected
+  }
+}

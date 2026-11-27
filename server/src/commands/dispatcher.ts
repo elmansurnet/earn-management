@@ -56,8 +56,9 @@ export function dispatch(
     deps.audit({ action: 'command_rejected', detail: { targets: targets.length, kind: spec.kind, command, reason: err.message } });
     throw err;
   };
+  if (spec.kind !== 'preset' && spec.kind !== 'shell') reject(new Error('invalid command kind'));
   if (spec.kind === 'preset' && !isPreset(spec.name)) reject(new Error(`unknown preset: ${String(spec.name)}`));
-  if (spec.kind === 'shell' && !spec.script) reject(new Error('empty script'));
+  if (spec.kind === 'shell' && (typeof spec.script !== 'string' || !spec.script.trim())) reject(new Error('empty script'));
   if (targets.length > 1 && opts.confirm !== targets.length) reject(new ConfirmationError(targets.length));
   deps.audit({ action: 'command', detail: { targets: targets.length, kind: spec.kind, command } });
 

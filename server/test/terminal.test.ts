@@ -83,13 +83,48 @@ describe('openBreakGlass', () => {
     s.write(Buffer.from('id\n'));
     const exit = vi.fn();
     s.onExit(exit);
-    child.emit('exit', 0);
+    child.emit('close', 0);
     expect(exit).toHaveBeenCalledWith(0);
     s.close();
     expect(child.kill).toHaveBeenCalled();
     await new Promise((r) => setImmediate(r));
     expect(input).toBe('id\n');
     expect(got.join('')).toBe('outerr');
+  });
+});
+
+describe('openBreakGlass failures', () => {
+  const mk = () => {
+    const child: any = new EventEmitter();
+    child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough();
+    child.kill = vi.fn();
+    return child;
+  };
+  it('missing binary: child error is surfaced via onExit, not thrown', () => {
+    const child = mk();
+    const s = openBreakGlass('STB-1', (() => child) as any);
+    const exit = vi.fn();
+    s.onExit(exit);
+    const err = Object.assign(new Error('spawn tailscale ENOENT'), { code: 'ENOENT' });
+    expect(() => child.emit('error', err)).not.toThrow();
+    expect(exit).toHaveBeenCalledWith(null, err);
+    child.emit('close', 1); // no double notification
+    expect(exit).toHaveBeenCalledTimes(1);
+    const late = vi.fn();
+    s.onExit(late); // late subscribers still learn about it
+    expect(late).toHaveBeenCalledWith(null, err);
+  });
+  it('EPIPE on stdin does not throw', () => {
+    const child = mk();
+    const s = openBreakGlass('STB-1', (() => child) as any);
+    expect(() => child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))).not.toThrow();
+    child.emit('close', 255);
+    expect(() => s.write(Buffer.from('x'))).not.toThrow();
+  });
+  it('station name with trailing newline is simply offline for the registry', () => {
+    expect(sendToStation('STB-1\n', { t: 'x' })).toBe(false);
+    const bridge = new TerminalBridge(new Bus(), sendToStation);
+    expect(() => bridge.open('STB-1\n', 80, 24)).toThrow('station offline');
   });
 });
 
@@ -139,6 +174,38 @@ describe('sender + registry', () => {
     ws.send(JSON.stringify({ t: 'cmd_result', id: 'c1', exit_code: 0, stdout: 'hi', stderr: '', timed_out: false }));
     expect((await p).stdout).toBe('hi');
     expect(bus.listenerCount('cmd_result')).toBe(0);
+  });
+
+  it('reconnect replaces the old socket without reporting the station offline', async () => {
+    const down = vi.fn();
+    bus.on('station_disconnected', down);
+    const a = await agent('stb-r3');
+    const aClosed = new Promise<number>((r) => a.ws.on('close', (c) => r(c)));
+    const b = await agent('stb-r3');
+    expect(await aClosed).toBe(4000);
+    await wait(50);
+    expect(down).not.toHaveBeenCalled();
+    expect(sendToStation('stb-r3', { t: 'ping' })).toBe(true);
+    await wait(50);
+    expect(b.msgs).toEqual([{ t: 'ping' }]);
+    expect(a.msgs).toEqual([]);
+    b.ws.close(); await wait(100);
+    expect(down).toHaveBeenCalledTimes(1);
+    expect(sendToStation('stb-r3', { t: 'ping' })).toBe(false);
+  });
+
+  it('45 concurrent senders emit no MaxListenersExceededWarning', async () => {
+    const warnings: string[] = [];
+    const onWarn = (w: Error) => warnings.push(w.name);
+    process.on('warning', onWarn);
+    const send = createSender(bus, () => true);
+    const ps = Array.from({ length: 45 }, (_, i) => send('x', cmd(`m${i}`)));
+    expect(bus.listenerCount('cmd_result')).toBe(45);
+    for (let i = 0; i < 45; i++) bus.emit('cmd_result', 1, { t: 'cmd_result', id: `m${i}`, exit_code: 0, stdout: '', stderr: '', timed_out: false });
+    await Promise.all(ps);
+    await wait(20);
+    process.off('warning', onWarn);
+    expect(warnings).toEqual([]);
   });
 
   it('createSender rejects offline immediately and on timeout cleans listeners', async () => {

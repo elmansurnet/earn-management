@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { dispatch, ConfirmationError, MAX_OUTPUT_BYTES } from '../src/commands/dispatcher.js';
+import { dispatch, ConfirmationError, MAX_OUTPUT_BYTES, truncateOutput } from '../src/commands/dispatcher.js';
 import { PRESET_LABELS, isPreset } from '../src/commands/presets.js';
 import { writeAudit } from '../src/audit.js';
 import { openDb } from '../src/db/index.js';
@@ -86,6 +86,29 @@ describe('dispatch', () => {
     expect(() => dispatch(['a'], { kind: 'preset' }, {}, deps)).toThrow(/unknown preset/);
     expect(send).not.toHaveBeenCalled();
     expect(audit.mock.calls.map((c) => c[0].action)).toEqual(['command_rejected', 'command_rejected']);
+  });
+
+  it('rejects string confirm, invalid kind, blank script, nameless preset before any send', () => {
+    const send = vi.fn();
+    const { deps, audit } = mkDeps(send);
+    expect(() => dispatch(['a', 'b'], { kind: 'shell', script: 'x' }, { confirm: '2' as any }, deps)).toThrow(ConfirmationError);
+    expect(() => dispatch(['a'], { kind: 'exec' as any, script: 'x' }, {}, deps)).toThrow(/invalid command kind/);
+    expect(() => dispatch(['a'], { kind: 'shell', script: '   \n' }, {}, deps)).toThrow(/empty script/);
+    expect(() => dispatch(['a'], { kind: 'shell' }, {}, deps)).toThrow(/empty script/);
+    expect(() => dispatch(['a'], { kind: 'preset', name: '' }, {}, deps)).toThrow(/unknown preset/);
+    expect(send).not.toHaveBeenCalled();
+    expect(audit.mock.calls.map((c) => c[0].action)).toEqual(Array(5).fill('command_rejected'));
+  });
+
+  it('UTF-8 truncation backs up when 65536 falls mid-character', () => {
+    // 'a' + 21845 x 3-byte chars = 65536 bytes exactly at char end; prefix 2 'a' puts the cut mid-char
+    const s = 'aa' + '€'.repeat(30000);
+    expect(Buffer.from(s)[65536] & 0xc0).toBe(0x80); // cut point is a continuation byte
+    const t = truncateOutput(s);
+    expect(Buffer.byteLength(t)).toBeLessThanOrEqual(65536);
+    expect(Buffer.byteLength(t)).toBe(65534);
+    expect(t).not.toContain('�');
+    expect(t.endsWith('€')).toBe(true);
   });
 
   it('a rejecting send affects only that target', async () => {

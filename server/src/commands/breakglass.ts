@@ -5,7 +5,8 @@ export interface PtyStream {
   resize(cols: number, rows: number): void;
   close(): void;
   onData(cb: (d: Buffer) => void): void;
-  onExit(cb: (code: number | null) => void): void;
+  /** Fires once when the process ends (code) or fails (error, e.g. tailscale missing). */
+  onExit(cb: (code: number | null, error?: Error) => void): void;
 }
 
 const STATION_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -21,14 +22,31 @@ type SpawnFn = (cmd: string, args: string[], opts: { stdio: 'pipe' }) => ChildPr
 export function openBreakGlass(station: string, spawnImpl: SpawnFn = nodeSpawn as SpawnFn): PtyStream {
   if (!STATION_RE.test(station)) throw new Error('invalid station name');
   const child = spawnImpl('tailscale', ['ssh', `root@${station}`], { stdio: 'pipe' });
+  const exitCbs: Array<(code: number | null, error?: Error) => void> = [];
+  let ended = false;
+  let endArgs: [number | null, Error?] | null = null;
+  const end = (code: number | null, err?: Error) => {
+    if (ended) return;
+    ended = true;
+    endArgs = [code, err];
+    for (const cb of exitCbs) (err ? cb(code, err) : cb(code));
+  };
+  child.on('error', (e) => end(null, e)); // e.g. ENOENT when tailscale is not installed
+  child.stdin?.on('error', () => { /* EPIPE after the child exited; 'close' reports the end */ });
+  child.stdout?.on('error', () => {});
+  child.stderr?.on('error', () => {});
+  child.on('close', (code) => end(code)); // 'close' fires after stdio is drained
   return {
-    write: (d) => { child.stdin?.write(d); },
+    write: (d) => { if (!ended) child.stdin?.write(d); },
     resize: () => { /* no TTY: nothing to resize */ },
     close: () => { child.kill(); },
     onData: (cb) => {
       child.stdout?.on('data', (b: Buffer) => cb(Buffer.from(b)));
       child.stderr?.on('data', (b: Buffer) => cb(Buffer.from(b)));
     },
-    onExit: (cb) => { child.on('exit', (code) => cb(code)); },
+    onExit: (cb) => {
+      if (endArgs) (endArgs[1] ? cb(endArgs[0], endArgs[1]) : cb(endArgs[0]));
+      else exitCbs.push(cb);
+    },
   };
 }
