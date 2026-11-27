@@ -143,3 +143,26 @@ describe('Poller outages fixes', () => {
     expect(outs(1)[0]).toMatchObject({ cause: 'reboot', to_ts: 500_000 });
   });
 });
+
+describe('Poller stale-dashboard handling', () => {
+  it('failed fetch never closes an open disconnected outage; next good poll closes it', async () => {
+    const sid = (db.prepare("SELECT id FROM stations WHERE name='stb-1'").get() as any).id;
+    const samp = (ts: number) => db.prepare('INSERT INTO samples(station_id, ts, uptime_s, earnapp_active) VALUES (?,?,500,1)').run(sid, ts);
+    samp(99_000);
+    db.prepare('INSERT INTO earn_snapshots(uuid, ts, earned, uptime_ms) VALUES (?,?,?,?)').run('u1', 50_000, 1, 0);
+    let t = 100_000;
+    let fail = false;
+    const p = new Poller(db, prov(async () => { if (fail) throw new SessionExpiredError(); return [{ ...dev(1), uptime: 0 }]; }), bus, { intervalMs: 1000 }, () => t);
+    await p.pollOnce();
+    const before = db.prepare('SELECT * FROM outages WHERE station_id=?').all(sid) as any[];
+    expect(before).toHaveLength(1);
+    fail = true; t = 110_000; samp(109_000);
+    await p.pollOnce();
+    expect(db.prepare('SELECT * FROM outages WHERE station_id=?').all(sid)).toEqual(before);
+    fail = false; t = 120_000; samp(119_000);
+    await new Poller(db, prov(async () => [{ ...dev(1), uptime: 5000 }]), bus, { intervalMs: 1000 }, () => t).pollOnce();
+    const after = db.prepare('SELECT * FROM outages WHERE station_id=?').all(sid) as any[];
+    expect(after).toHaveLength(1);
+    expect(after[0].to_ts).toBe(120_000);
+  });
+});

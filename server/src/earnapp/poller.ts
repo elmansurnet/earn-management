@@ -48,8 +48,8 @@ export class Poller {
         dashUptimeMs: !fresh ? [] : sn.slice(0, 2).map((r) => r.uptime_ms ?? -1), earnedUnchangedMs: since, idleThresholdMs,
       });
       const resets = !!last && !!prev && last.uptime_s != null && prev.uptime_s != null && last.uptime_s < prev.uptime_s;
-      const fromTs = status === 'offline' ? last.ts + OFFLINE_AFTER_MS : now;
-      recordTransition(this.db, st.id, status, now, resets, fromTs);
+      const fromTs = status === 'offline' ? Math.min(now, last.ts + OFFLINE_AFTER_MS) : now;
+      recordTransition(this.db, st.id, status, now, resets, fromTs, !fresh);
       } catch (e) {
         this.log(`outage tracking failed for station ${st.id}`, e);
       }
