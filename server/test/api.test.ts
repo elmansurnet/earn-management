@@ -271,10 +271,17 @@ describe('commands', () => {
   it('POST /api/repair starts manual repair per target -> 202', async () => {
     const { app, deps, db } = setup();
     const { cookie, csrf } = await login(app);
-    const r = await app.inject({ method: 'POST', url: '/api/repair', headers: { cookie, 'x-csrf-token': csrf }, payload: { targets: ['stb-03', 'stb-04'] } });
+    const denied = await app.inject({ method: 'POST', url: '/api/repair', headers: { cookie, 'x-csrf-token': csrf }, payload: { targets: ['stb-03', 'stb-04'] } });
+    expect(denied.statusCode).toBe(409); // final review minor: same confirm rule as /api/commands
+    expect(denied.json()).toMatchObject({ expected: 2 });
+    expect((await app.inject({ method: 'POST', url: '/api/repair', headers: { cookie, 'x-csrf-token': csrf }, payload: { targets: ['stb-03', 'stb-04'], confirm: 3 } })).statusCode).toBe(409);
+    expect(deps.repair.manualRepair).not.toHaveBeenCalled();
+    expect((await app.inject({ method: 'POST', url: '/api/repair', headers: { cookie, 'x-csrf-token': csrf }, payload: { targets: ['stb-03'] } })).statusCode).toBe(202);
+    const r = await app.inject({ method: 'POST', url: '/api/repair', headers: { cookie, 'x-csrf-token': csrf }, payload: { targets: ['stb-03', 'stb-04'], confirm: 2 } });
     expect(r.statusCode).toBe(202);
-    expect(deps.repair.manualRepair).toHaveBeenCalledTimes(2);
-    expect(db.prepare("SELECT COUNT(*) c FROM audit WHERE action='manual_repair'").get()).toEqual({ c: 1 });
+    expect(deps.repair.manualRepair).toHaveBeenCalledTimes(3);
+    expect(db.prepare("SELECT COUNT(*) c FROM audit WHERE action='manual_repair'").get()).toEqual({ c: 2 });
+    expect(db.prepare("SELECT COUNT(*) c FROM audit WHERE action='manual_repair_rejected'").get()).toEqual({ c: 2 });
     expect((await app.inject({ method: 'POST', url: '/api/repair', headers: { cookie, 'x-csrf-token': csrf }, payload: { targets: ['nope'] } })).statusCode).toBe(400);
   });
 });

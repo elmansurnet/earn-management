@@ -11,6 +11,7 @@ import { hashPassword } from '../src/auth/password.js';
 import type { Config } from '../src/config.js';
 import type { Overview, StationDetail } from '../src/api/types.js';
 import { FakeAgent, waitFor } from './helpers/fakeAgent.js';
+import { freeSafePort } from './helpers/net.js';
 
 /**
  * End-to-end in one process: real createServer() on an ephemeral port, real HTTP and WebSocket
@@ -111,7 +112,7 @@ beforeAll(async () => {
   });
   const cfg: Config = {
     passwordHash: await hashPassword('pw'), totpSecret: SECRET, appSecret: 'e2e-test-secret-0123456789abcdef', dbPath,
-    port: 0, host: '127.0.0.1', cookieSecure: false, trustProxy: false, trustProxyHops: 1, webDist: null, loginAllowlist: [],
+    port: await freeSafePort(), host: '127.0.0.1', cookieSecure: false, trustProxy: false, trustProxyHops: 1, webDist: null, loginAllowlist: [],
   };
   const spy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) => {
     if (typeof ms === 'number' && SERVER_INTERVALS.has(ms)) {

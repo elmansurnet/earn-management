@@ -20,7 +20,7 @@ import { LiveHub } from './api/live.js';
 import { closeSockets } from './api/sockets.js';
 import { buildOverview, type RuntimeState } from './api/overview.js';
 import { rollupAndPrune } from './retention.js';
-import { SwitchingProvider, StatusTracker, STARTUP_GRACE_MS, makeRepairRun, scheduleDaily, serialize, telegramSender } from './wiring.js';
+import { SwitchingProvider, StatusTracker, STARTUP_GRACE_MS, dailySummaryData, makeRepairRun, scheduleDaily, serialize, telegramSender } from './wiring.js';
 import { loadStationStates } from './api/stationState.js';
 
 export const POLL_MS = 5 * 60_000;
@@ -113,8 +113,7 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
   ];
   const cancelSummary = scheduleDaily(SUMMARY_HOUR, () => {
     const o = buildOverview(db, settings, state, Date.now());
-    const earned = Math.round(o.stations.reduce((a, s) => a + s.earned24h, 0) * 100) / 100;
-    return alertQueue(() => alerts.dailySummary({ earnedToday: earned, online: o.kpis.online, total: o.kpis.total }))
+    return alertQueue(() => alerts.dailySummary(dailySummaryData(o)))
       .catch((e) => log('daily summary failed', e));
   });
 

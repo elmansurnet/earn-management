@@ -24,12 +24,37 @@ const DeviceSchema = z.object({
   uptime: z.number(), total_uptime: z.number(),
 });
 const DEFAULT_TIMEOUT_MS = 15000;
-export type ProviderOptions = { timeoutMs?: number };
+export type ProviderOptions = { timeoutMs?: number; log?: (msg: string) => void };
 
-function parseDevices(body: unknown): EarnappDevice[] {
-  const r = z.array(DeviceSchema).safeParse(body);
-  if (!r.success) throw new Error('unexpected dashboard payload');
-  return r.data as EarnappDevice[];
+/**
+ * Parses per device: one malformed entry (e.g. a null field on a non-STB device) is skipped and
+ * counted instead of failing the whole poll. A non-array, or an array with no valid device at
+ * all, is still an error.
+ */
+export function parseDevices(body: unknown, onSkipped?: (n: number) => void): EarnappDevice[] {
+  if (!Array.isArray(body)) throw new Error('unexpected dashboard payload');
+  const ok: EarnappDevice[] = [];
+  for (const d of body) {
+    const r = DeviceSchema.safeParse(d);
+    if (r.success) ok.push(r.data as EarnappDevice);
+  }
+  if (body.length > 0 && ok.length === 0) throw new Error('unexpected dashboard payload');
+  onSkipped?.(body.length - ok.length);
+  return ok;
+}
+
+/** Tracks skipped devices and logs the first time any are skipped (not on every poll). */
+class SkipCounter {
+  skipped = 0;
+  private logged = false;
+  constructor(private log?: (msg: string) => void) {}
+  readonly onSkipped = (n: number) => {
+    this.skipped = n;
+    if (n > 0 && !this.logged) {
+      this.logged = true;
+      (this.log ?? ((m) => console.warn(m)))(`earnapp: ${n} dashboard device(s) with unexpected fields skipped`);
+    }
+  };
 }
 
 async function healthOf(p: SessionProvider): Promise<SessionHealth> {
@@ -39,8 +64,12 @@ async function healthOf(p: SessionProvider): Promise<SessionHealth> {
 
 export class ManualCookieProvider implements SessionProvider {
   private timeoutMs: number;
+  private skips: SkipCounter;
+  /** Devices skipped as malformed in the latest fetch. */
+  get skippedDevices(): number { return this.skips.skipped; }
   constructor(private getCookie: () => string | null, private baseUrl: string = DEFAULT_BASE, opts: ProviderOptions = {}) {
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.skips = new SkipCounter(opts.log);
   }
 
   async fetchDevices(): Promise<EarnappDevice[]> {
@@ -68,7 +97,7 @@ export class ManualCookieProvider implements SessionProvider {
     if (!res.ok) throw new Error(`unexpected status ${res.status}`);
     const ct = res.headers.get('content-type') ?? '';
     if (!ct.includes('json')) throw new SessionExpiredError('non-JSON response (login page?)');
-    return parseDevices(await res.json());
+    return parseDevices(await res.json(), this.skips.onSkipped);
   }
 
   health(): Promise<SessionHealth> {
@@ -94,7 +123,10 @@ export class ChromeCdpProvider implements SessionProvider {
   constructor(private cdpUrl: string, pageFactory?: PageFactory, opts: ProviderOptions = {}) {
     this.pageFactory = pageFactory ?? (() => this.defaultPage());
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.skips = new SkipCounter(opts.log);
   }
+  private skips: SkipCounter;
+  get skippedDevices(): number { return this.skips.skipped; }
 
   private async defaultPage(): Promise<PageHandle> {
     const browser = await chromium.connectOverCDP(this.cdpUrl, { timeout: this.timeoutMs });
@@ -138,7 +170,7 @@ export class ChromeCdpProvider implements SessionProvider {
       }, DEVICES_PATH)) as InPageResult;
       if (r.status === 401 || r.status === 403) throw new SessionExpiredError(`dashboard returned ${r.status}`);
       if (r.status !== 200) throw new Error(`dashboard error ${r.status}`);
-      return parseDevices(r.body);
+      return parseDevices(r.body, this.skips.onSkipped);
     } finally {
       try { await dispose(); } catch { /* ignore */ }
     }

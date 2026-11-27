@@ -215,3 +215,22 @@ describe('TelegramClient', () => {
     expect(String(err.message)).not.toContain('SECRETTOK');
   });
 });
+
+describe('final review minor: Telegram fetch timeout', () => {
+  it('a hung request is aborted after the timeout instead of stalling every later alert', async () => {
+    let signal: AbortSignal | undefined;
+    const hung = (_u: string, init: { signal?: AbortSignal }) => new Promise<{ status: number }>((_r, rej) => {
+      signal = init.signal;
+      init.signal?.addEventListener('abort', () => rej(new Error('aborted')));
+    });
+    const t0 = performance.now();
+    await expect(new TelegramClient('TOK', '42', hung as any, 50).send('x')).rejects.toThrow(/Telegram send failed/);
+    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(signal?.aborted).toBe(true);
+  });
+  it('defaults to a 10 s timeout signal', async () => {
+    let signal: AbortSignal | undefined;
+    await new TelegramClient('TOK', '42', (async (_u: string, init: { signal?: AbortSignal }) => { signal = init.signal; return { status: 200 }; }) as any).send('x');
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+});

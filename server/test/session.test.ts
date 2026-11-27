@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ManualCookieProvider, ChromeCdpProvider, SessionExpiredError } from '../src/earnapp/session.js';
+import { FETCH_BAD_PORTS, listenOnSafePort } from './helpers/net.js';
 
 const DEV = (n: number) => ({ uuid: `sdk-node-${n}`, title: `d${n}`, rate: 1, earned: 0.1, earned_total: 2, country: 'ID', ips: ['1.1.1.1'], uptime: 10, total_uptime: 20 });
 let server: http.Server;
@@ -9,8 +10,8 @@ let lastReq: http.IncomingMessage | undefined;
 
 async function start(handler: (req: http.IncomingMessage, res: http.ServerResponse) => void): Promise<string> {
   server = http.createServer((req, res) => { lastReq = req; handler(req, res); });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const port = await listenOnSafePort(server);
+  return `http://127.0.0.1:${port}`;
 }
 afterEach(() => new Promise<void>((r) => (server ? server.close(() => r()) : r())));
 
@@ -141,5 +142,32 @@ describe('ManualCookieProvider robustness', () => {
     const p = new ManualCookieProvider(() => 'a=b', base);
     await expect(p.fetchDevices()).rejects.toThrow('unexpected dashboard payload');
     expect(await p.health()).toBe('error');
+  });
+});
+
+describe('final review minor: fetch-safe ephemeral ports', () => {
+  it('listenOnSafePort never returns a port fetch refuses', async () => {
+    server = http.createServer();
+    const port = await listenOnSafePort(server);
+    expect(FETCH_BAD_PORTS.has(port)).toBe(false);
+    expect((server.address() as AddressInfo).port).toBe(port);
+  });
+});
+
+describe('final review minor: one bad device does not fail the poll', () => {
+  it('invalid devices are skipped (counted, logged once), valid ones kept', async () => {
+    const bad = { ...DEV(2), earned: null, title: null };
+    const base = await start((_q, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify([DEV(1), bad, DEV(3)])); });
+    const logs: string[] = [];
+    const p = new ManualCookieProvider(() => 'a=b', base, { log: (m) => logs.push(m) });
+    expect((await p.fetchDevices()).map((d) => d.uuid)).toEqual(['sdk-node-1', 'sdk-node-3']);
+    expect(p.skippedDevices).toBe(1);
+    await p.fetchDevices();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(/1 .*skipped/);
+  });
+  it('a non-array or all-invalid payload is still an error', async () => {
+    const base = await start((_q, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify([{ uuid: 1 }])); });
+    await expect(new ManualCookieProvider(() => 'a=b', base, { log: () => {} }).fetchDevices()).rejects.toThrow(/unexpected dashboard payload/);
   });
 });

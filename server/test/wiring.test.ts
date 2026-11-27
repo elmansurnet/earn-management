@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../src/db/index.js';
 import { SettingsService } from '../src/api/settings.js';
-import { SwitchingProvider, serialize, msUntilNextLocal, StatusTracker, makeRepairRun, telegramSender } from '../src/wiring.js';
+import { dailySummaryData, SwitchingProvider, serialize, msUntilNextLocal, StatusTracker, makeRepairRun, telegramSender } from '../src/wiring.js';
 import type { SessionProvider } from '../src/earnapp/session.js';
 import { RepairController } from '../src/repair/ladder.js';
 import { createServer } from '../src/server.js';
@@ -34,6 +34,25 @@ describe('SwitchingProvider', () => {
     await p.fetchDevices();
     expect(cdpCalls).toEqual(['http://a:9222', 'http://b:9222']);
     db.close();
+  });
+});
+
+describe('final review minor: default cdp_url', () => {
+  it('without a cdp_url setting the CDP provider targets http://127.0.0.1:9222 (server runs on the host)', async () => {
+    const db = openDb(':memory:');
+    const settings = new SettingsService(db, KEY);
+    settings.update({ session_provider: 'chrome-cdp' });
+    const urls: string[] = [];
+    const p = new SwitchingProvider(settings, { manual: () => ({ fetchDevices: async () => [], health: async () => 'valid' }), cdp: (u) => { urls.push(u); return { fetchDevices: async () => [], health: async () => 'valid' }; } });
+    await p.fetchDevices();
+    expect(urls).toEqual(['http://127.0.0.1:9222']);
+    db.close();
+  });
+});
+
+describe('final review minor: daily summary', () => {
+  it('reports earnings since local midnight (kpis.earnedToday), not the rolling 24 h', () => {
+    expect(dailySummaryData({ kpis: { earnedToday: 1.23456, online: 40, total: 45 } })).toEqual({ earnedToday: 1.23, online: 40, total: 45 });
   });
 });
 

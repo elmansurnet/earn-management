@@ -78,7 +78,7 @@ const CommandBody = z.object({
   timeoutS: z.number().int().min(1).max(MAX_TIMEOUT_S).optional(),
   confirm: z.number().int().optional(),
 }).strict();
-const RepairBody = z.object({ targets: z.array(z.string().min(1).max(64)).min(1).max(MAX_TARGETS) }).strict();
+const RepairBody = z.object({ targets: z.array(z.string().min(1).max(64)).min(1).max(MAX_TARGETS), confirm: z.number().int().optional() }).strict();
 const HistoryQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50), before: z.coerce.number().int().optional() });
 const AuditQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100), before: z.coerce.number().int().optional() });
 
@@ -230,6 +230,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const targets = [...new Set(b.data.targets)];
     const unknown = unknownTargets(targets);
     if (unknown.length) return bad(reply, `unknown station(s): ${unknown.join(', ')}`);
+    // Same gate as /api/commands: more than one STB needs confirm === target count.
+    if (targets.length > 1 && b.data.confirm !== targets.length) {
+      audit({ action: 'manual_repair_rejected', detail: { targets, count: targets.length, reason: 'confirmation required' } });
+      return reply.code(409).send({ error: `confirmation required: type the target count (${targets.length})`, expected: targets.length });
+    }
     audit({ action: 'manual_repair', detail: { targets } });
     for (const t of targets) void deps.repair.manualRepair(t).catch(() => {}); // runs the whole ladder in background
     return reply.code(202).send({ started: targets });

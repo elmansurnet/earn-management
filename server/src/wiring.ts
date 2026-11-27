@@ -12,6 +12,14 @@ import type { RuntimeState } from './api/overview.js';
 import { loadStationStates } from './api/stationState.js';
 import type { LiveMessage } from './api/types.js';
 
+/** The server runs on the host; Docker publishes CDP on host loopback only (deploy/docker-compose.yml). */
+export const DEFAULT_CDP_URL = 'http://127.0.0.1:9222';
+
+/** Daily Telegram summary: earnings since local midnight (not the rolling 24 h), online/total. */
+export function dailySummaryData(o: { kpis: { earnedToday: number; online: number; total: number } }): { earnedToday: number; online: number; total: number } {
+  return { earnedToday: Math.round(o.kpis.earnedToday * 100) / 100, online: o.kpis.online, total: o.kpis.total };
+}
+
 /** Session provider chosen by the `session_provider` setting at every call (hot swap, no restart). */
 export class SwitchingProvider implements SessionProvider {
   private cached: { key: string; p: SessionProvider } | null = null;
@@ -26,7 +34,7 @@ export class SwitchingProvider implements SessionProvider {
 
   private current(): SessionProvider {
     const kind = this.settings.providerKind();
-    const url = this.settings.cdpUrl() ?? 'http://chrome:9222';
+    const url = this.settings.cdpUrl() ?? DEFAULT_CDP_URL;
     const key = kind === 'chrome-cdp' ? `cdp:${url}` : 'manual';
     if (this.cached?.key !== key) this.cached = { key, p: kind === 'chrome-cdp' ? this.make.cdp(url) : this.make.manual() };
     return this.cached.p;
