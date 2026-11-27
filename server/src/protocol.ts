@@ -1,0 +1,49 @@
+import { z } from 'zod';
+
+export const EventKind = z.enum([
+  'earnapp_restart', 'earnapp_stop', 'dns_fail', 'link_down', 'link_up',
+  'tailscale_down', 'tailscale_up', 'oom', 'reboot', 'temp_high', 'ip_change',
+]);
+export type EventKind = z.infer<typeof EventKind>;
+
+export const Hello = z.object({
+  t: z.literal('hello'), station: z.string(), token: z.string(),
+  earnapp_uuid: z.string().nullable(), agent_version: z.string(),
+});
+export const Sample = z.object({
+  t: z.literal('sample'), ts: z.number(), cpu_pct: z.number(), temp_c: z.number().nullable(),
+  uptime_s: z.number(), local_ip: z.string(), public_ip: z.string().nullable(),
+  earnapp_active: z.boolean(), earnapp_since_s: z.number().nullable(),
+});
+export const AgentEvent = z.object({
+  t: z.literal('event'), ts: z.number(), kind: EventKind, detail: z.string(),
+});
+export const Cmd = z.object({
+  t: z.literal('cmd'), id: z.string(), kind: z.enum(['preset', 'shell']),
+  name: z.string().optional(), script: z.string().optional(), timeout_s: z.number(),
+});
+export const CmdResult = z.object({
+  t: z.literal('cmd_result'), id: z.string(), exit_code: z.number(),
+  stdout: z.string(), stderr: z.string(), timed_out: z.boolean(),
+});
+export const PtyOpen = z.object({ t: z.literal('pty_open'), sid: z.string(), cols: z.number(), rows: z.number() });
+export const PtyData = z.object({ t: z.literal('pty_data'), sid: z.string(), data: z.string() });
+export const PtyResize = z.object({ t: z.literal('pty_resize'), sid: z.string(), cols: z.number(), rows: z.number() });
+export const PtyClose = z.object({ t: z.literal('pty_close'), sid: z.string() });
+
+export type Hello = z.infer<typeof Hello>;
+export type Sample = z.infer<typeof Sample>;
+export type AgentEvent = z.infer<typeof AgentEvent>;
+export type Cmd = z.infer<typeof Cmd>;
+export type CmdResult = z.infer<typeof CmdResult>;
+export type PtyOpen = z.infer<typeof PtyOpen>;
+export type PtyData = z.infer<typeof PtyData>;
+export type PtyResize = z.infer<typeof PtyResize>;
+export type PtyClose = z.infer<typeof PtyClose>;
+
+const AgentMessage = z.discriminatedUnion('t', [Hello, Sample, AgentEvent, CmdResult, PtyData, PtyClose]);
+export type AgentMessage = z.infer<typeof AgentMessage>;
+
+export function parseAgentMessage(raw: string): AgentMessage {
+  return AgentMessage.parse(JSON.parse(raw));
+}
