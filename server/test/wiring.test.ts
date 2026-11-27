@@ -95,6 +95,38 @@ describe('makeRepairRun', () => {
   });
 });
 
+describe('final review I2: repair audit', () => {
+  it('makeRepairRun audits each dispatch as auto_repair / manual_repair with the station and preset', async () => {
+    const audit = vi.fn();
+    const run = makeRepairRun({ send: async (_s, cmd) => ({ t: 'cmd_result', id: cmd.id, exit_code: 0, stdout: '', stderr: '', timed_out: false }), audit });
+    await run('stb-1', 'restart_earnapp', 'auto');
+    await run('stb-2', 'reboot', 'manual');
+    expect(audit.mock.calls.map((c) => [c[0].action, c[0].detail.targets, c[0].detail.command])).toEqual([
+      ['auto_repair', ['stb-1'], 'restart_earnapp'], ['manual_repair', ['stb-2'], 'reboot'],
+    ]);
+    expect(audit.mock.calls[0][0].detail.command_id).toEqual(expect.any(String));
+  });
+
+  it('StatusTracker audits the auto-repair decision with station, cause and outcome', async () => {
+    const db = openDb(':memory:');
+    const settings = new SettingsService(db, KEY);
+    let now = 10_000_000_000;
+    db.prepare("INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES ('s1','u1','h')").run();
+    const sample = (active: boolean) => db.prepare('INSERT OR REPLACE INTO samples(station_id, ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active, earnapp_since_s) VALUES (1,?,1,1,100,?,?,?,1)').run(now, 'l', 'p', active ? 1 : 0);
+    const audit = vi.fn();
+    const tracker = new StatusTracker({
+      db, settings, alerts: { report: () => {}, sessionExpired: () => {} }, repair: { onDisconnected: async () => 'held', onRecovered: () => {} },
+      live: { broadcast: () => {} }, state: { unmapped: 0, repair: new Map() }, now: () => now, audit,
+    });
+    sample(true);
+    await tracker.evaluate();
+    now += 15_000; sample(false);
+    await tracker.evaluate();
+    expect(audit).toHaveBeenCalledWith({ action: 'auto_repair', detail: { station: 's1', cause: 'unknown', outcome: 'held' } });
+    db.close();
+  });
+});
+
 describe('StatusTracker', () => {
   function setup(n: number) {
     const db = openDb(':memory:');

@@ -242,6 +242,31 @@ describe('commands', () => {
     expect(db.prepare('SELECT COUNT(*) c FROM command_results').get()).toEqual({ c: 3 });
   });
 
+  it('final review I2: audit names the targets and command_id; GET /api/commands[/:id] returns per-station results', async () => {
+    const { app, db } = setup({
+      send: async (station: string, cmd: Cmd): Promise<CmdResult> => {
+        if (station === 'stb-05') throw new Error('station offline');
+        return { t: 'cmd_result', id: cmd.id, exit_code: station === 'stb-02' ? 3 : 0, stdout: 'x'.repeat(40_000), stderr: '', timed_out: false };
+      },
+    });
+    const { cookie, csrf } = await login(app);
+    const r = await app.inject({ method: 'POST', url: '/api/commands', headers: { cookie, 'x-csrf-token': csrf }, payload: { ...body, confirm: 3 } });
+    expect(r.statusCode).toBe(200);
+    const id = r.headers['x-command-id'] as string;
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    const a = JSON.parse((db.prepare("SELECT detail_json d FROM audit WHERE action='command'").get() as { d: string }).d);
+    expect(a).toMatchObject({ command_id: id, targets: body.targets, count: 3, kind: 'preset', command: 'status' });
+    const list = (await app.inject({ method: 'GET', url: '/api/commands?limit=5', headers: { cookie } })).json() as any[];
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id, kind: 'preset', body: 'status', source: 'command', targets: body.targets, done: 3, failed: 2 });
+    const d = (await app.inject({ method: 'GET', url: `/api/commands/${id}`, headers: { cookie } })).json() as any;
+    expect(d.results.map((x: any) => [x.station, x.exitCode, x.error])).toEqual([['stb-01', 0, null], ['stb-02', 3, null], ['stb-05', null, 'station offline']]);
+    expect(d.results[0].stdout.length).toBe(16_384); // truncated in the API view
+    expect(d.results[0].truncated).toBe(true);
+    expect((await app.inject({ method: 'GET', url: '/api/commands/nope', headers: { cookie } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/api/commands', headers: {} })).statusCode).toBe(401);
+  });
+
   it('POST /api/repair starts manual repair per target -> 202', async () => {
     const { app, deps, db } = setup();
     const { cookie, csrf } = await login(app);
@@ -250,6 +275,23 @@ describe('commands', () => {
     expect(deps.repair.manualRepair).toHaveBeenCalledTimes(2);
     expect(db.prepare("SELECT COUNT(*) c FROM audit WHERE action='manual_repair'").get()).toEqual({ c: 1 });
     expect((await app.inject({ method: 'POST', url: '/api/repair', headers: { cookie, 'x-csrf-token': csrf }, payload: { targets: ['nope'] } })).statusCode).toBe(400);
+  });
+});
+
+describe('final review I1: re-enroll', () => {
+  it('POST /api/stations/:name/reenroll needs csrf, clears token_hash, is audited; unknown -> 404', async () => {
+    const { app, db } = setup();
+    const { cookie, csrf } = await login(app);
+    const url = '/api/stations/stb-02/reenroll';
+    expect((await app.inject({ method: 'POST', url, headers: { cookie } })).statusCode).toBe(403);
+    expect((db.prepare("SELECT token_hash h FROM stations WHERE name='stb-02'").get() as { h: string }).h).toBe('h');
+    const r = await app.inject({ method: 'POST', url, headers: { cookie, 'x-csrf-token': csrf } });
+    expect(r.statusCode).toBe(200);
+    expect((db.prepare("SELECT token_hash h FROM stations WHERE name='stb-02'").get() as { h: string }).h).toBe('');
+    expect((db.prepare("SELECT token_hash h FROM stations WHERE name='stb-03'").get() as { h: string }).h).toBe('h');
+    const a = db.prepare("SELECT detail_json d FROM audit WHERE action='station_reenroll'").all() as { d: string }[];
+    expect(a.map((x) => JSON.parse(x.d))).toEqual([{ station: 'stb-02' }]);
+    expect((await app.inject({ method: 'POST', url: '/api/stations/nope/reenroll', headers: { cookie, 'x-csrf-token': csrf } })).statusCode).toBe(404);
   });
 });
 

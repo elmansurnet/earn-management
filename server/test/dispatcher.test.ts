@@ -3,6 +3,7 @@ import { dispatch, ConfirmationError, MAX_OUTPUT_BYTES, truncateOutput } from '.
 import { PRESET_LABELS, isPreset } from '../src/commands/presets.js';
 import { writeAudit } from '../src/audit.js';
 import { openDb } from '../src/db/index.js';
+import { CommandStore } from '../src/commands/store.js';
 import type { Cmd, CmdResult } from '../src/protocol.js';
 
 const ok = (id: string, over: Partial<CmdResult> = {}): CmdResult =>
@@ -75,8 +76,8 @@ describe('dispatch', () => {
     await collect(dispatch(names(3), { kind: 'shell', script: 'df -h' }, { confirm: 3 }, deps));
     await collect(dispatch(['a'], { kind: 'preset', name: 'status' }, {}, deps));
     expect(audit).toHaveBeenCalledTimes(2);
-    expect(audit.mock.calls[0][0]).toMatchObject({ action: 'command', detail: { targets: 3, kind: 'shell', command: 'df -h' } });
-    expect(audit.mock.calls[1][0]).toMatchObject({ action: 'command', detail: { targets: 1, kind: 'preset', command: 'status' } });
+    expect(audit.mock.calls[0][0]).toMatchObject({ action: 'command', detail: { targets: names(3), count: 3, kind: 'shell', command: 'df -h' } });
+    expect(audit.mock.calls[1][0]).toMatchObject({ action: 'command', detail: { targets: ['a'], count: 1, kind: 'preset', command: 'status' } });
   });
 
   it('rejects an unknown preset before any send', () => {
@@ -141,6 +142,50 @@ describe('presets and audit', () => {
     expect(row.action).toBe('command');
     expect(JSON.parse(row.detail_json)).toEqual({ targets: 2 });
     expect(row.ts).toBeGreaterThan(0);
+    db.close();
+  });
+});
+
+describe('final review I2: results persisted by the dispatcher, audit names the STBs', () => {
+  function seeded() {
+    const db = openDb(':memory:');
+    const ins = db.prepare("INSERT INTO stations(name, token_hash) VALUES (?, 'h')");
+    for (const n of ['a', 'b', 'c']) ins.run(n);
+    return { db, store: new CommandStore(db, () => 1234) };
+  }
+
+  it('audit detail carries the target names and the command_id; the store gets every result', async () => {
+    const { db, store } = seeded();
+    const { deps, audit } = mkDeps(async (s, c) => (s === 'b' ? Promise.reject(new Error('station offline')) : ok(c.id, { stdout: `hi ${s}` })));
+    const run = dispatch(['a', 'b', 'c'], { kind: 'shell', script: 'uptime' }, { confirm: 3 }, { ...deps, store });
+    await collect(run);
+    expect(audit.mock.calls[0][0]).toEqual({ action: 'command', detail: { command_id: run.id, targets: ['a', 'b', 'c'], count: 3, kind: 'shell', command: 'uptime' } });
+    const d = store.get(run.id)!;
+    expect(d).toMatchObject({ id: run.id, ts: 1234, kind: 'shell', body: 'uptime', source: 'command', targets: ['a', 'b', 'c'] });
+    expect(d.results.map((r) => [r.station, r.exitCode, r.stdout, r.error])).toEqual([
+      ['a', 0, 'hi a', null], ['b', null, '', 'station offline'], ['c', 0, 'hi c', null],
+    ]);
+    db.close();
+  });
+
+  it('keeps running and persisting when the consumer stops reading (HTTP client gone)', async () => {
+    const { db, store } = seeded();
+    const { deps } = mkDeps(async (s, c) => { await new Promise((r) => setTimeout(r, s === 'a' ? 1 : 30)); return ok(c.id); });
+    const run = dispatch(['a', 'b', 'c'], { kind: 'shell', script: 'x' }, { confirm: 3 }, { ...deps, store });
+    for await (const _ of run) break; // client disconnected after the first line
+    await run.done;
+    expect(store.get(run.id)!.results.map((r) => r.station).sort()).toEqual(['a', 'b', 'c']);
+    db.close();
+  });
+
+  it('auto repair dispatches are audited as auto_repair with station and preset', async () => {
+    const { db, store } = seeded();
+    const { deps, audit } = mkDeps(async (_s, c) => ok(c.id));
+    const run = dispatch(['a'], { kind: 'preset', name: 'restart_earnapp' }, { auditAction: 'auto_repair' }, { ...deps, store });
+    await collect(run);
+    expect(audit.mock.calls[0][0]).toMatchObject({ action: 'auto_repair', detail: { targets: ['a'], command: 'restart_earnapp', command_id: run.id } });
+    expect(store.get(run.id)!.source).toBe('auto_repair');
+    expect(store.list(10, undefined).map((c) => c.id)).toEqual([run.id]);
     db.close();
   });
 });

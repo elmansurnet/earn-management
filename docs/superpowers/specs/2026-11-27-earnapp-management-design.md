@@ -69,6 +69,13 @@ Pilihan teknologi **(call saya)**
 - Terima perintah (preset atau shell) dan sesi PTY. Berjalan sebagai root.
 - Koneksi keluar saja, otentikasi dengan token per STB.
 
+Alur enroll (ditambahkan pada final review)
+- Pemilik memilih sendiri enroll token dan mengisinya di Pengaturan (hanya hash yang disimpan). Installer menulisnya sebagai `TOKEN` agent.
+- `hello` pertama dengan enroll token untuk nama STB yang belum terdaftar: server membuat token acak per STB (≥ 32 byte, base64url), menyimpan hanya hash-nya, dan membalas `{t:'enrolled', token}`. Agent menyimpannya (mode 600, `/var/lib/earnapp-agent/token`) dan memakainya untuk setiap `hello` berikutnya.
+- Enroll token **tidak** mengautentikasi STB yang sudah terdaftar (tutup 4401), kecuali pemilik menekan "Izinkan enroll ulang" untuk STB itu (`POST /api/stations/:name/reenroll`, CSRF, diaudit), yang menghapus hash token sehingga enroll berikutnya menerbitkan token baru.
+- Agent: tutup 4401/4400 = jangan menyambung ulang cepat (backoff panjang). Hasil perintah dan data PTY hanya diterima dari STB yang dituju.
+- Satuan waktu protokol: `ts` = epoch milidetik; `uptime_s`, `earnapp_since_s` = detik (durasi).
+
 ### 6.2 Status STB (diturunkan server)
 - `offline`: tidak ada sampel ≥ 60 dtk.
 - `disconnected` (putus EarnApp): STB online dan (dashboard `uptime == 0` pada 2 polling berturut-turut ATAU `earnapp_active == false`).

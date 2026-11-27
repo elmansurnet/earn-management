@@ -17,7 +17,7 @@ describe('TerminalBridge', () => {
     const bus = new Bus();
     const send = vi.fn(() => true);
     const bridge = new TerminalBridge(bus, send);
-    const t = bridge.open('STB-1', 80, 24);
+    const t = bridge.open('STB-1', 1, 80, 24);
     expect(send).toHaveBeenCalledWith('STB-1', { t: 'pty_open', sid: t.sid, cols: 80, rows: 24 });
 
     t.write(Buffer.from('ls\n'));
@@ -30,6 +30,7 @@ describe('TerminalBridge', () => {
     t.onData((b) => got.push(b.toString()));
     bus.emit('pty_data', 1, { t: 'pty_data', sid: t.sid, data: Buffer.from('hello').toString('base64') });
     bus.emit('pty_data', 1, { t: 'pty_data', sid: 'other', data: Buffer.from('nope').toString('base64') });
+    bus.emit('pty_data', 2, { t: 'pty_data', sid: t.sid, data: Buffer.from('spoof').toString('base64') }); // another station
     expect(got).toEqual(['hello']);
 
     t.close();
@@ -42,7 +43,7 @@ describe('TerminalBridge', () => {
   it('open throws when station is offline and leaves no listeners', () => {
     const bus = new Bus();
     const bridge = new TerminalBridge(bus, () => false);
-    expect(() => bridge.open('STB-1', 80, 24)).toThrow('station offline');
+    expect(() => bridge.open('STB-1', 1, 80, 24)).toThrow('station offline');
     expect(bus.listenerCount('pty_data')).toBe(0);
   });
 });
@@ -124,7 +125,7 @@ describe('openBreakGlass failures', () => {
   it('station name with trailing newline is simply offline for the registry', () => {
     expect(sendToStation('STB-1\n', { t: 'x' })).toBe(false);
     const bridge = new TerminalBridge(new Bus(), sendToStation);
-    expect(() => bridge.open('STB-1\n', 80, 24)).toThrow('station offline');
+    expect(() => bridge.open('STB-1\n', 1, 80, 24)).toThrow('station offline');
   });
 });
 
@@ -144,15 +145,20 @@ describe('sender + registry', () => {
     db.close();
   });
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const tokens = new Map<string, string>(); // per-station tokens issued on enrollment
   async function agent(station: string): Promise<{ ws: WebSocket; msgs: any[] }> {
     const ws = new WebSocket(url); sockets.push(ws);
     const msgs: any[] = [];
-    ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+    ws.on('message', (d) => {
+      const m = JSON.parse(d.toString());
+      if (m.t === 'enrolled') tokens.set(station, m.token); else msgs.push(m);
+    });
     await new Promise((r) => ws.on('open', r));
-    ws.send(JSON.stringify({ t: 'hello', station, token: 'good', earnapp_uuid: null, agent_version: '1' }));
+    ws.send(JSON.stringify({ t: 'hello', station, token: tokens.get(station) ?? 'good', earnapp_uuid: null, agent_version: '1' }));
     await wait(100);
     return { ws, msgs };
   }
+  const idOf = (station: string) => (db.prepare('SELECT id FROM stations WHERE name=?').get(station) as { id: number } | undefined)?.id;
   const cmd = (id: string): Cmd => ({ t: 'cmd', id, kind: 'shell', script: 'x', timeout_s: 1 });
 
   it('sendToStation delivers to the connected station, false when offline or after disconnect', async () => {
@@ -167,7 +173,7 @@ describe('sender + registry', () => {
 
   it('createSender correlates cmd_result by id over the real socket', async () => {
     const { ws, msgs } = await agent('stb-r2');
-    const send = createSender(bus, sendToStation);
+    const send = createSender(bus, sendToStation, idOf);
     const p = send('stb-r2', cmd('c1'));
     await wait(50);
     expect(msgs[0]).toMatchObject({ t: 'cmd', id: 'c1' });
@@ -198,7 +204,7 @@ describe('sender + registry', () => {
     const warnings: string[] = [];
     const onWarn = (w: Error) => warnings.push(w.name);
     process.on('warning', onWarn);
-    const send = createSender(bus, () => true);
+    const send = createSender(bus, () => true, () => 1);
     const ps = Array.from({ length: 45 }, (_, i) => send('x', cmd(`m${i}`)));
     expect(bus.listenerCount('cmd_result')).toBe(45);
     for (let i = 0; i < 45; i++) bus.emit('cmd_result', 1, { t: 'cmd_result', id: `m${i}`, exit_code: 0, stdout: '', stderr: '', timed_out: false });
@@ -208,11 +214,23 @@ describe('sender + registry', () => {
     expect(warnings).toEqual([]);
   });
 
+  it('final review I1: a cmd_result from another station with the same id is ignored', async () => {
+    const victim = await agent('stb-v');
+    const other = await agent('stb-o');
+    const send = createSender(bus, sendToStation, idOf, { graceMs: 0 });
+    const p = send('stb-v', { ...cmd('spoofed'), timeout_s: 1 });
+    await wait(50);
+    other.ws.send(JSON.stringify({ t: 'cmd_result', id: 'spoofed', exit_code: 0, stdout: 'fake', stderr: '', timed_out: false }));
+    await wait(50);
+    victim.ws.send(JSON.stringify({ t: 'cmd_result', id: 'spoofed', exit_code: 0, stdout: 'real', stderr: '', timed_out: false }));
+    expect((await p).stdout).toBe('real');
+  });
+
   it('createSender rejects offline immediately and on timeout cleans listeners', async () => {
-    const send = createSender(bus, () => false);
+    const send = createSender(bus, () => false, () => 1);
     await expect(send('x', cmd('c2'))).rejects.toThrow('station offline');
     expect(bus.listenerCount('cmd_result')).toBe(0);
-    const slow = createSender(bus, () => true, { graceMs: 0 });
+    const slow = createSender(bus, () => true, () => 1, { graceMs: 0 });
     await expect(slow('x', cmd('c3'))).rejects.toThrow('timeout');
     expect(bus.listenerCount('cmd_result')).toBe(0);
   });

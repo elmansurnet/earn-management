@@ -234,3 +234,21 @@ describe('RepairController', () => {
     expect(m.logs).toHaveLength(1);
   });
 });
+
+describe('final review I2: ladder steps carry auto/manual mode', () => {
+  it('onDisconnected runs steps as auto, manualRepair as manual', async () => {
+    const a = mk();
+    await a.c.onDisconnected('a', 'earnapp_stopped');
+    expect(a.run).toHaveBeenLastCalledWith('a', 'restart_earnapp', 'auto');
+    await a.adv(5 * MIN);
+    await a.c.whenIdle('a');
+    expect(a.run).toHaveBeenLastCalledWith('a', 'reboot', 'auto');
+    const m = mk();
+    const p = m.c.manualRepair('b');
+    await m.adv(0);
+    expect(m.run).toHaveBeenLastCalledWith('b', 'restart_earnapp', 'manual');
+    await m.adv(5 * MIN);
+    await p;
+    expect(m.run).toHaveBeenLastCalledWith('b', 'reboot', 'manual');
+  });
+});

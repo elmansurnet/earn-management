@@ -5,6 +5,7 @@ set -euo pipefail
 SERVER="" TOKEN="" TOKEN_FILE="" STATION="" BINARY="" DRY=0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE=/etc/earnapp-agent.env
+STATE_DIR=/var/lib/earnapp-agent   # the agent saves its per-STB token here (token, mode 600)
 BIN_DEST=/usr/local/bin/earnapp-agent
 UNIT_DEST=/etc/systemd/system/earnapp-agent.service
 
@@ -14,7 +15,9 @@ Usage: install.sh --server <ws[s]://host:port/agent> --token <enroll-token> --st
 
 Required:
   --server URL     agent WebSocket URL, must start with ws:// or wss://
-  --token TOKEN    enroll token (Settings page); visible in ps/shell history, prefer --token-file
+  --token TOKEN    the ENROLL token you set in Settings (first enrollment only: the agent receives
+                   its own per-STB token from the server and uses that from then on);
+                   visible in ps/shell history, prefer --token-file
   --token-file F   read the token from the first line of file F (must not be group/world readable)
   --station NAME   station name, [A-Za-z0-9._-], 1-64 chars
 
@@ -92,6 +95,9 @@ command -v systemctl >/dev/null 2>&1 || die "systemctl not found (systemd requir
 [ -f "$SCRIPT_DIR/earnapp-agent.service" ] || die "earnapp-agent.service not found next to install.sh"
 
 install -m 755 "$BINARY" "$BIN_DEST"
+# A (re)install enrolls again with the enroll token: drop any per-STB token saved by a previous agent.
+install -d -m 700 "$STATE_DIR"
+rm -f "$STATE_DIR/token"
 (
   umask 077
   tmp="$(mktemp "${ENV_FILE}.XXXXXX")"

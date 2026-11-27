@@ -5,7 +5,8 @@ import { dispatch, type DispatchDeps } from './commands/dispatcher.js';
 import { recordTransition } from './analytics/outages.js';
 import type { Status } from './status.js';
 import type { Cause } from './analytics/cause.js';
-import type { Outcome, Preset } from './repair/ladder.js';
+import type { Outcome, Preset, RepairMode } from './repair/ladder.js';
+import type { Audit } from './audit.js';
 import type { SettingsService } from './api/settings.js';
 import type { RuntimeState } from './api/overview.js';
 import { loadStationStates } from './api/stationState.js';
@@ -75,10 +76,15 @@ export function scheduleDaily(hour: number, fn: () => unknown, now: () => number
   return () => clearTimeout(timer);
 }
 
-/** RepairController `run`: one preset on one station through the audited dispatcher; throws on failure. */
-export function makeRepairRun(deps: DispatchDeps, timeoutS = 60): (station: string, preset: Preset) => Promise<void> {
-  return async (station, preset) => {
-    for await (const item of dispatch([station], { kind: 'preset', name: preset }, { timeoutS }, deps)) {
+/**
+ * RepairController `run`: one preset on one station through the audited dispatcher (audit action
+ * auto_repair / manual_repair naming the station, preset and command id; result in the command
+ * history); throws on failure.
+ */
+export function makeRepairRun(deps: DispatchDeps, timeoutS = 60): (station: string, preset: Preset, mode?: RepairMode) => Promise<void> {
+  return async (station, preset, mode = 'auto') => {
+    const auditAction = mode === 'manual' ? 'manual_repair' : 'auto_repair';
+    for await (const item of dispatch([station], { kind: 'preset', name: preset }, { timeoutS, auditAction }, deps)) {
       const r = item.result;
       if ('error' in r) throw new Error(r.error);
       if (r.exit_code !== 0) throw new Error(`exit ${r.exit_code}: ${r.stderr.slice(0, 200)}`);
@@ -98,6 +104,8 @@ export interface TrackerDeps {
   state: RuntimeState;
   now?: () => number;
   log?: (msg: string) => void;
+  /** Audit sink for auto-repair decisions (station, cause, outcome). */
+  audit?: (a: Audit) => void;
 }
 
 const isBad = (s: Status) => s === 'disconnected' || s === 'offline';
@@ -162,6 +170,7 @@ export class StatusTracker {
   private async repair(name: string, cause: Cause): Promise<void> {
     try {
       const outcome = await this.d.repair.onDisconnected(name, cause);
+      try { this.d.audit?.({ action: 'auto_repair', detail: { station: name, cause, outcome } }); } catch (e) { this.log(`status tracking: audit failed: ${(e as Error).message}`); }
       const cur = this.prev.get(name);
       if (cur && isBad(cur.status)) this.d.state.repair.set(name, outcome);
     } catch (e) {

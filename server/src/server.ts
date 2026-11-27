@@ -11,6 +11,7 @@ import { Poller } from './earnapp/poller.js';
 import { AlertEngine } from './alerts/engine.js';
 import { RepairController } from './repair/ladder.js';
 import { createSender } from './commands/sender.js';
+import { CommandStore } from './commands/store.js';
 import { SessionStore } from './auth/session.js';
 import { LoginLimiter } from './auth/limiter.js';
 import { buildApp } from './api/routes.js';
@@ -53,15 +54,17 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
   const audit = (a: Audit) => writeAudit(db, a);
   const telegram = telegramSender(settings);
 
-  const send = createSender(bus, sendToStation);
+  const stationIdOf = db.prepare('SELECT id FROM stations WHERE name=?');
+  const send = createSender(bus, sendToStation, (name) => (stationIdOf.get(name) as { id: number } | undefined)?.id);
   const alerts = new AlertEngine({ send: telegram, windowMs: 2 * 60_000, groupMin: 5, now: Date.now });
   // AlertEngine.flush must never overlap (also dailySummary, which flushes internally).
   const alertQueue = serialize();
   const flush = () => alertQueue(() => alerts.flush()).catch((e) => log('alert flush failed', e));
 
+  const commands = new CommandStore(db);
   let tracker: StatusTracker | null = null;
   const repair = new RepairController({
-    run: makeRepairRun({ send, audit }),
+    run: makeRepairRun({ send, audit, store: commands }),
     now: Date.now,
     db,
     isAuto: (s) => settings.isAutoRepair(s),
@@ -70,7 +73,7 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
     notify: (_s, msg) => { telegram(msg).catch((e) => log('repair notify failed', e)); },
     log: (m) => log(m),
   });
-  tracker = new StatusTracker({ db, settings, alerts, repair, live, state, log: (m) => log(m) });
+  tracker = new StatusTracker({ db, settings, alerts, repair, live, state, audit, log: (m) => log(m) });
   const evaluate = () => { tracker!.evaluate().catch((e) => log('status tracking failed', e)); };
   const pushOverview = () => {
     if (live.size() === 0) return;
@@ -82,7 +85,7 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
 
   const here = dirname(fileURLToPath(import.meta.url));
   const app = buildApp({
-    db, bus, settings, sessions, limiter, live, state, send, repair,
+    db, bus, settings, sessions, limiter, live, state, send, repair, commands,
     auth: { passwordHash: cfg.passwordHash, totpSecret: cfg.totpSecret },
     stationSend: sendToStation,
     cookieSecure: cfg.cookieSecure,

@@ -2,7 +2,6 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import { existsSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { z } from 'zod';
 import type { Database } from 'better-sqlite3';
@@ -15,10 +14,12 @@ import { cidrMatcher } from '../config.js';
 import { SESSION_TTL_MS } from '../auth/session.js';
 import { verifyPassword } from '../auth/password.js';
 import { totpMatchStep, TotpReplayGuard } from '../auth/totp.js';
-import { dispatch, ConfirmationError, type DispatchItem } from '../commands/dispatcher.js';
+import { dispatch, ConfirmationError, type DispatchRun } from '../commands/dispatcher.js';
+import { CommandStore } from '../commands/store.js';
 import { PRESET_LABELS } from '../commands/presets.js';
 import { openBreakGlass, type PtyStream } from '../commands/breakglass.js';
 import type { StationSend } from '../commands/terminal.js';
+import { REENROLL } from '../ingest/ws.js';
 import { SettingsError, type SettingsService } from './settings.js';
 import { buildOverview, buildStationDetail, type RuntimeState } from './overview.js';
 import type { LiveHub } from './live.js';
@@ -44,6 +45,8 @@ export interface AppDeps {
   live: LiveHub;
   state: RuntimeState;
   openBreakGlass?: (station: string) => PtyStream;
+  /** Command history (shared with the repair runner); default: a store on `db`. */
+  commands?: CommandStore;
   cookieSecure?: boolean;
   /**
    * Honor X-Forwarded-* from this many trusted proxy hops (true = 1). The client IP is then the
@@ -67,6 +70,7 @@ const CommandBody = z.object({
   confirm: z.number().int().optional(),
 }).strict();
 const RepairBody = z.object({ targets: z.array(z.string().min(1).max(64)).min(1).max(MAX_TARGETS) }).strict();
+const HistoryQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50), before: z.coerce.number().int().optional() });
 const AuditQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100), before: z.coerce.number().int().optional() });
 
 declare module 'fastify' {
@@ -100,6 +104,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   const stationExists = deps.db.prepare('SELECT 1 FROM stations WHERE name=?');
   const unknownTargets = (targets: string[]) => [...new Set(targets)].filter((t) => !stationExists.get(t));
   const overview = () => buildOverview(deps.db, deps.settings, deps.state, now());
+  const store = deps.commands ?? new CommandStore(deps.db, now);
 
   void app.register(cookie);
 
@@ -157,6 +162,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return d ?? reply.code(404).send({ error: 'unknown station' });
   });
 
+  // Allows the shared enroll token to enroll this station once more (agent reinstalled / token
+  // lost). The current per-station token stops working; the next enrollment issues a new one.
+  api.post<{ Params: { name: string } }>('/stations/:name/reenroll', async (req, reply) => {
+    const r = deps.db.prepare('UPDATE stations SET token_hash=? WHERE name=?').run(REENROLL, req.params.name);
+    if (r.changes === 0) return reply.code(404).send({ error: 'unknown station' });
+    audit({ action: 'station_reenroll', detail: { station: req.params.name } });
+    return { ok: true };
+  });
+
   api.get('/presets', async () => PRESET_LABELS);
 
   api.post('/commands', async (req, reply) => {
@@ -165,30 +179,30 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const targets = [...new Set(b.data.targets)];
     const unknown = unknownTargets(targets);
     if (unknown.length) return bad(reply, `unknown station(s): ${unknown.join(', ')}`);
-    let items: AsyncIterable<DispatchItem>;
+    let run: DispatchRun;
     try {
-      items = dispatch(targets, b.data.spec, { timeoutS: b.data.timeoutS, confirm: b.data.confirm }, { send: deps.send, audit });
+      run = dispatch(targets, b.data.spec, { timeoutS: b.data.timeoutS, confirm: b.data.confirm }, { send: deps.send, audit, store });
     } catch (e) {
       if (e instanceof ConfirmationError) return reply.code(409).send({ error: e.message, expected: e.expected });
       return bad(reply, (e as Error).message);
     }
-    const id = randomUUID();
-    const spec = b.data.spec;
-    deps.db.prepare('INSERT INTO commands(id, ts, target_count, kind, body) VALUES (?,?,?,?,?)')
-      .run(id, now(), targets.length, spec.kind, (spec.kind === 'preset' ? spec.name : spec.script) ?? null);
-    const insResult = deps.db.prepare(`INSERT OR REPLACE INTO command_results(command_id, station_id, exit_code, stdout, stderr, timed_out)
-      SELECT ?, id, ?, ?, ?, ? FROM stations WHERE name=?`);
+    // The stream is only a view: the run and its persistence continue if the client goes away.
     async function* lines(): AsyncGenerator<string> {
-      for await (const item of items) {
-        const r = item.result;
-        if ('error' in r) insResult.run(id, null, '', r.error, 0, item.station);
-        else insResult.run(id, r.exit_code, r.stdout, r.stderr, r.timed_out ? 1 : 0, item.station);
+      for await (const item of run) {
         const line: CommandLine = item;
         yield JSON.stringify(line) + '\n';
       }
     }
-    return reply.type('application/x-ndjson; charset=utf-8').send(Readable.from(lines()));
+    return reply.header('x-command-id', run.id).type('application/x-ndjson; charset=utf-8').send(Readable.from(lines()));
   });
+
+  api.get('/commands', async (req, reply) => {
+    const q = HistoryQuery.safeParse(req.query);
+    if (!q.success) return bad(reply, 'invalid query');
+    return store.list(q.data.limit, q.data.before);
+  });
+
+  api.get<{ Params: { id: string } }>('/commands/:id', async (req, reply) => store.get(req.params.id) ?? reply.code(404).send({ error: 'unknown command' }));
 
   api.post('/repair', async (req, reply) => {
     const b = RepairBody.safeParse(req.body);

@@ -104,6 +104,7 @@ Repo belum berupa git; Task 1 menjalankan `git init` dan membuat `.gitignore` (`
 - Test: `agent/internal/events/classify_test.go`, `agent/internal/queue/queue_test.go`
 
 **Interfaces:**
+- Catatan (final review I7): `Event.TS` = epoch milidetik saat kejadian; antrean menyimpan `ts` asli sehingga pengiriman ulang tetap membawa waktu kejadian.
 - Produces: `ClassifyLogLine(unit string, line string) (kind string, ok bool)` (kind ∈ EventKind pada Task 1); `Watch(ctx, journal io.Reader, out chan<- Event)` (membaca `journalctl -f -o cat`, plus pemantau link dan Tailscale); `queue.Open(path string, maxBytes int64) (*Queue, error)`; `(*Queue).Push(msg []byte) error`; `(*Queue).Drain(send func(msg []byte) error) error` (hapus hanya yang berhasil dikirim, urut lama→baru); `(*Queue).Len() int`.
 
 - [ ] **Step 1: Test gagal.** Classify: `"lookup api.earnapp.com: no such host"` → `dns_fail`; `"Out of memory: Killed process 812 (earnapp)"` → `oom`; `"earnapp.service: Stopped"` → `earnapp_stop`; baris acak → `ok=false`. Queue: push 3 pesan lalu Drain mengirim urutan a,b,c; Drain yang gagal pada pesan ke-2 menyisakan b dan c (`Len()==2`); `maxBytes=100` dengan 10 pesan 30-byte membuang yang tertua sehingga pesan pertama tidak ada.
@@ -125,6 +126,9 @@ Repo belum berupa git; Task 1 menjalankan `git init` dan membuat `.gitignore` (`
 - [ ] **Step 1: Test gagal** dengan `httptest` WebSocket server: (a) pesan pertama yang diterima adalah `hello` dengan `station` dan `token` yang benar; (b) server ditutup 2 interval, dibuka lagi → server menerima sampel yang tertahan berurutan menurut `ts` sebelum sampel baru; (c) `hello` berisi `earnapp_uuid:null` bila `showid` gagal, tidak menghentikan koneksi.
 - [ ] **Step 2:** `go test ./internal/link/` → FAIL.
 - [ ] **Step 3: Implementasi** `Run` dengan `gorilla/websocket`; `main.go` memuat konfigurasi dari `/etc/earnapp-agent.env` (`SERVER_URL`, `TOKEN`, `STATION`).
+  - **Enroll flow (final review I1, wajib):** `TOKEN` di env adalah ENROLL token bersama. Bila `/var/lib/earnapp-agent/token` ada, pakai isinya di `hello`; bila tidak, pakai `TOKEN`. Saat server membalas `{"t":"enrolled","token":"..."}` (sekali, tepat setelah `hello` dengan enroll token), simpan token itu secara atomik (tulis berkas sementara mode 0600 di direktori mode 0700, `fsync`, `rename`) ke `/var/lib/earnapp-agent/token` dan pakai di semua `hello` berikutnya. Kode tutup `4401` (token salah) dan `4400` (hello tidak valid, mis. nama STB): jangan hot-loop — backoff panjang (≥ 5 menit) dan log jelas; `4000 'replaced'` (agent lain dengan nama sama): backoff juga. Pemasangan ulang memakai tombol "Izinkan enroll ulang" di UI (POST /api/stations/:name/reenroll) lalu `install.sh` menghapus token lama.
+  - **Satuan waktu (final review I7):** setiap `ts` di `sample`/`event` adalah epoch **milidetik** (`time.Now().UnixMilli()`), diambil saat sampel/event terjadi (bukan saat dikirim ulang dari antrean); `uptime_s` dan `earnapp_since_s` dalam **detik** (`earnapp_since_s` = durasi unit aktif, bukan timestamp).
+  - Test tambahan: (d) balasan `enrolled` disimpan ke berkas mode 0600 dan `hello` berikutnya memakai token itu; (e) close 4401 tidak menyambung ulang lebih cepat dari backoff panjang.
 - [ ] **Step 4:** → PASS; `GOOS=linux GOARCH=arm64 go build ./cmd/agent` sukses.
 - [ ] **Step 5: Commit** `git commit -am "feat(agent): websocket link with offline buffering"`
 

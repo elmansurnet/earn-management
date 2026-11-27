@@ -16,11 +16,12 @@ export interface TerminalSession {
 export class TerminalBridge {
   constructor(private bus: Bus, private send: StationSend) {}
 
-  open(station: string, cols: number, rows: number): TerminalSession {
+  /** `stationId`: only pty_data reported by this station (and this session id) is forwarded. */
+  open(station: string, stationId: number, cols: number, rows: number): TerminalSession {
     const sid = randomUUID();
     const subs = new Set<(d: Buffer) => void>();
-    const listener = (_id: number, msg: { sid: string; data: string }) => {
-      if (msg.sid !== sid) return;
+    const listener = (from: number, msg: { sid: string; data: string }) => {
+      if (msg.sid !== sid || from !== stationId) return;
       const buf = Buffer.from(msg.data, 'base64');
       for (const cb of [...subs]) cb(buf);
     };

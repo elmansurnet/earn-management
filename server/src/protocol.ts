@@ -26,6 +26,13 @@ export const CmdResult = z.object({
   t: z.literal('cmd_result'), id: z.string(), exit_code: z.number(),
   stdout: z.string(), stderr: z.string(), timed_out: z.boolean(),
 });
+/**
+ * Server -> agent, once, right after a hello authenticated with the shared ENROLL token: the
+ * agent's own per-station token. The agent must persist it (mode 0600) and use it in every later
+ * hello; the enroll token no longer authenticates this station. Close code 4401 = bad token
+ * (back off, do not hot-loop), 4400 = invalid hello (e.g. station name), 4000 = replaced.
+ */
+export const Enrolled = z.object({ t: z.literal('enrolled'), token: z.string() });
 export const PtyOpen = z.object({ t: z.literal('pty_open'), sid: z.string(), cols: z.number(), rows: z.number() });
 export const PtyData = z.object({ t: z.literal('pty_data'), sid: z.string(), data: z.string() });
 export const PtyResize = z.object({ t: z.literal('pty_resize'), sid: z.string(), cols: z.number(), rows: z.number() });
@@ -35,6 +42,7 @@ export type Hello = z.infer<typeof Hello>;
 export type Sample = z.infer<typeof Sample>;
 export type AgentEvent = z.infer<typeof AgentEvent>;
 export type Cmd = z.infer<typeof Cmd>;
+export type Enrolled = z.infer<typeof Enrolled>;
 export type CmdResult = z.infer<typeof CmdResult>;
 export type PtyOpen = z.infer<typeof PtyOpen>;
 export type PtyData = z.infer<typeof PtyData>;

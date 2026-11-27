@@ -1,17 +1,23 @@
 import type { Bus } from '../bus.js';
 import type { Cmd, CmdResult } from '../protocol.js';
 
-/** Builds the dispatcher's `send`: pushes the cmd to the station and awaits the cmd_result with the same id. */
+/**
+ * Builds the dispatcher's `send`: pushes the cmd to the station and awaits the cmd_result with the
+ * same id FROM THAT STATION (`stationIdOf` resolves the addressed station's id; a result reported
+ * by any other authenticated station is ignored, so one STB cannot spoof another's result).
+ */
 export function createSender(
   bus: Bus,
   sendToStation: (station: string, msg: object) => boolean,
+  stationIdOf: (station: string) => number | undefined,
   opts: { graceMs?: number } = {},
 ): (station: string, cmd: Cmd) => Promise<CmdResult> {
   const grace = opts.graceMs ?? 5000;
   return (station, cmd) => new Promise<CmdResult>((resolve, reject) => {
     let timer: NodeJS.Timeout | undefined;
-    const onResult = (_id: number, r: CmdResult) => {
-      if (r.id !== cmd.id) return;
+    const expected = stationIdOf(station);
+    const onResult = (from: number, r: CmdResult) => {
+      if (r.id !== cmd.id || expected === undefined || from !== expected) return;
       cleanup();
       resolve(r);
     };

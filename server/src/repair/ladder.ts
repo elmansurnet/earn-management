@@ -3,6 +3,8 @@ import type { Cause } from '../analytics/cause.js';
 
 export type Preset = 'restart_earnapp' | 'reboot';
 export type Outcome = 'started' | 'held' | 'skipped' | 'exhausted';
+/** Who started the ladder (audited as auto_repair / manual_repair). */
+export type RepairMode = 'auto' | 'manual';
 
 export const WAIT_MS = 5 * 60_000;
 export const COOLDOWN_MS = 10 * 60_000;
@@ -10,7 +12,7 @@ export const WINDOW_MS = 24 * 3_600_000;
 export const MAX_ATTEMPTS = 3;
 
 export interface RepairOpts {
-  run: (station: string, preset: Preset) => Promise<void>;
+  run: (station: string, preset: Preset, mode: RepairMode) => Promise<void>;
   now: () => number;
   isAuto: (station: string) => boolean;
   killSwitch: () => boolean;
@@ -21,7 +23,7 @@ export interface RepairOpts {
   log?: (msg: string) => void;
 }
 
-interface Active { cancelled: boolean; ac: AbortController; wake: () => void; done: Promise<void> }
+interface Active { cancelled: boolean; ac: AbortController; wake: () => void; done: Promise<void>; mode: RepairMode }
 
 export class RepairController {
   private active = new Map<string, Active>();
@@ -76,7 +78,7 @@ export class RepairController {
       }
       if (att.length && this.o.now() - Math.max(...att) < COOLDOWN_MS) return 'skipped';
       this.recordAttempt(station, att);
-      await this.start(station);
+      await this.start(station, 'auto');
       return 'started';
     } catch (e) {
       this.log(`repair: onDisconnected failed for ${station}: ${(e as Error).message}`);
@@ -98,7 +100,7 @@ export class RepairController {
   async manualRepair(station: string): Promise<void> {
     try {
       if (this.active.has(station)) return;
-      await this.start(station);
+      await this.start(station, 'manual');
       await this.whenIdle(station);
     } catch (e) {
       this.log(`repair: manualRepair failed for ${station}: ${(e as Error).message}`);
@@ -111,12 +113,12 @@ export class RepairController {
   }
 
   /** Runs the restart step, then continues the rest of the ladder in background. */
-  private async start(station: string): Promise<void> {
+  private async start(station: string, mode: RepairMode): Promise<void> {
     let finish!: () => void;
-    const a: Active = { cancelled: false, ac: new AbortController(), wake: () => {}, done: new Promise<void>((r) => { finish = r; }) };
+    const a: Active = { cancelled: false, ac: new AbortController(), wake: () => {}, done: new Promise<void>((r) => { finish = r; }), mode };
     this.active.set(station, a);
     try {
-      await this.step(station, 'restart_earnapp');
+      await this.step(station, 'restart_earnapp', mode);
     } catch (e) {
       this.active.delete(station);
       finish();
@@ -128,8 +130,8 @@ export class RepairController {
     });
   }
 
-  private async step(station: string, preset: Preset): Promise<void> {
-    try { await this.o.run(station, preset); } catch (e) {
+  private async step(station: string, preset: Preset, mode: RepairMode): Promise<void> {
+    try { await this.o.run(station, preset, mode); } catch (e) {
       this.log(`repair: ${preset} failed for ${station}: ${(e as Error).message}`);
     }
   }
@@ -140,7 +142,7 @@ export class RepairController {
       if (a.cancelled) return;
       await Promise.race([this.sleep(WAIT_MS, a.ac.signal), cancelled]);
       if (a.cancelled) return;
-      await this.step(station, 'reboot');
+      await this.step(station, 'reboot', a.mode);
       this.notify(station, `${station}: restart EarnApp dan reboot sudah dicoba tetapi belum pulih`);
     } catch (e) {
       this.log(`repair: ladder error for ${station}: ${(e as Error).message}`);

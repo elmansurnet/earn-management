@@ -40,16 +40,29 @@ function connect(): Promise<WebSocket> {
 const hello = (token: string, uuid: string | null, station = 'stb-01') =>
   JSON.stringify({ t: 'hello', station, token, earnapp_uuid: uuid, agent_version: '1' });
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+const nextMsg = (ws: WebSocket) => new Promise<Record<string, unknown>>((r) => ws.once('message', (d) => r(JSON.parse(d.toString()))));
+/** Enrolls `station` with the enroll token and returns its per-station token (socket stays open). */
+async function enroll(uuid: string | null, station = 'stb-01'): Promise<string> {
+  const ws = await connect();
+  const m = nextMsg(ws);
+  ws.send(hello('good', uuid, station));
+  return String((await m).token);
+}
 const closed = (ws: WebSocket) => new Promise<number>((r) => ws.on('close', (c) => r(c)));
 
 describe('ingest', () => {
-  it('creates station on hello with enroll token and stores uuid', async () => {
+  it('creates station on hello with enroll token, stores uuid and replies with a per-station token', async () => {
     const ws = await connect();
+    const m = nextMsg(ws);
     ws.send(hello('good', 'uuid-1'));
-    await wait(100);
+    const enrolled = await m;
+    expect(enrolled.t).toBe('enrolled');
+    expect(String(enrolled.token)).toMatch(/^[A-Za-z0-9_-]{43,}$/); // >= 32 random bytes, base64url
     const row = db.prepare('SELECT * FROM stations WHERE name=?').get('stb-01') as any;
     expect(row.earnapp_uuid).toBe('uuid-1');
-    expect(row.token_hash).toBe(createHash('sha256').update('good').digest('hex'));
+    expect(row.token_hash).toBe(sha(String(enrolled.token))); // only the hash is stored
+    expect(row.token_hash).not.toBe(sha('good'));
   });
 
   it('wrong token closes with 4401 and writes nothing', async () => {
@@ -60,25 +73,21 @@ describe('ingest', () => {
     expect((db.prepare('SELECT COUNT(*) n FROM stations').get() as any).n).toBe(0);
   });
 
-  it('second hello with new uuid updates the same row', async () => {
-    const a = await connect();
-    a.send(hello('good', 'uuid-1'));
-    await wait(100);
+  it('second hello (own token) with new uuid updates the same row', async () => {
+    const token = await enroll('uuid-1');
     const b = await connect();
-    b.send(hello('good', 'uuid-2'));
+    b.send(hello(token, 'uuid-2'));
     await wait(100);
     const rows = db.prepare('SELECT * FROM stations').all() as any[];
     expect(rows).toHaveLength(1);
     expect(rows[0].earnapp_uuid).toBe('uuid-2');
   });
 
-  it('existing station may reconnect with its own token', async () => {
-    const a = await connect();
-    a.send(hello('good', 'u'));
-    await wait(100);
+  it('existing station may reconnect with its own token (enroll token removed)', async () => {
+    const token = await enroll('u');
     db.prepare("DELETE FROM settings WHERE key='enroll_token'").run();
     const b = await connect();
-    b.send(hello('good', 'u'));
+    b.send(hello(token, 'u'));
     await wait(100);
     expect(b.readyState).toBe(WebSocket.OPEN);
   });
@@ -195,6 +204,95 @@ describe('ingest', () => {
   });
 });
 
+describe('final review I1: per-station token', () => {
+  it('the enroll token does not authenticate an already-enrolled station (4401), its own token does', async () => {
+    const token = await enroll('u-1');
+    const spoof = await connect();
+    const c = closed(spoof);
+    spoof.send(hello('good', 'u-evil'));
+    expect(await c).toBe(4401);
+    expect((db.prepare('SELECT earnapp_uuid u FROM stations').get() as any).u).toBe('u-1');
+    const ok = await connect();
+    ok.send(hello(token, 'u-1'));
+    await wait(100);
+    expect(ok.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("another station's token does not authenticate (4401)", async () => {
+    const t1 = await enroll('u-1', 'stb-01');
+    await enroll('u-2', 'stb-02');
+    const ws = await connect();
+    const c = closed(ws);
+    ws.send(hello(t1, 'u-2', 'stb-02'));
+    expect(await c).toBe(4401);
+  });
+
+  it('after re-enroll is allowed (token_hash cleared) the enroll token re-enrolls once and issues a new token', async () => {
+    const old = await enroll('u-1');
+    db.prepare("UPDATE stations SET token_hash='' WHERE name='stb-01'").run();
+    const ws = await connect();
+    const m = nextMsg(ws);
+    ws.send(hello('good', 'u-1'));
+    const fresh = String((await m).token);
+    expect(fresh).not.toBe(old);
+    expect((db.prepare('SELECT token_hash h FROM stations').get() as any).h).toBe(sha(fresh));
+    expect((db.prepare('SELECT COUNT(*) n FROM stations').get() as any).n).toBe(1);
+    const again = await connect();
+    const c = closed(again);
+    again.send(hello('good', 'u-1')); // the window is closed again
+    expect(await c).toBe(4401);
+  });
+
+  it('a legacy station whose token_hash is the enroll token hash is migrated to its own token', async () => {
+    db.prepare("INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES ('stb-01','u',?)").run(sha('good'));
+    const ws = await connect();
+    const m = nextMsg(ws);
+    ws.send(hello('good', 'u'));
+    const t = String((await m).token);
+    expect((db.prepare('SELECT token_hash h FROM stations').get() as any).h).toBe(sha(t));
+  });
+
+  it('cmd_result is emitted with the reporting station id', async () => {
+    const tA = await enroll('u-1', 'stb-01');
+    const got: number[] = [];
+    bus.on('cmd_result', (id) => got.push(id));
+    const a = await connect();
+    a.send(hello(tA, 'u-1', 'stb-01'));
+    await wait(50);
+    a.send(JSON.stringify({ t: 'cmd_result', id: 'x', exit_code: 0, stdout: '', stderr: '', timed_out: false }));
+    await wait(100);
+    const id = (db.prepare("SELECT id FROM stations WHERE name='stb-01'").get() as any).id;
+    expect(got).toEqual([id]);
+  });
+});
+
+describe('final review I4 + station name validation', () => {
+  it('a hello with earnapp_uuid null keeps the stored mapping; a different uuid updates it', async () => {
+    const token = await enroll('uuid-1');
+    const b = await connect();
+    b.send(hello(token, null));
+    await wait(100);
+    expect((db.prepare('SELECT earnapp_uuid u FROM stations').get() as any).u).toBe('uuid-1');
+    b.send(hello(token, null)); // in-session hello too
+    await wait(100);
+    expect((db.prepare('SELECT earnapp_uuid u FROM stations').get() as any).u).toBe('uuid-1');
+    const c = await connect();
+    c.send(hello(token, 'uuid-2'));
+    await wait(100);
+    expect((db.prepare('SELECT earnapp_uuid u FROM stations').get() as any).u).toBe('uuid-2');
+  });
+
+  it('a station name outside ^[A-Za-z0-9._-]{1,64}$ is rejected with 4400 and nothing is written', async () => {
+    for (const bad of ['', 'stb 01', 'stb/01', 'a'.repeat(65), 'stb-01\n']) {
+      const ws = await connect();
+      const c = closed(ws);
+      ws.send(hello('good', 'u', bad));
+      expect(await c).toBe(4400);
+    }
+    expect((db.prepare('SELECT COUNT(*) n FROM stations').get() as any).n).toBe(0);
+  });
+});
+
 describe('enroll token at rest', () => {
   const h = (s: string) => createHash('sha256').update(s).digest('hex');
   it('accepts a hashed enroll token (sha256:<hex>) and rejects a wrong one', async () => {
@@ -204,8 +302,9 @@ describe('enroll token at rest', () => {
     bad.send(hello('sha256:' + h('hashed-secret'), 'u', 'stb-x')); // the stored hash itself is not a valid token
     expect(await c).toBe(4401);
     const ws = await connect();
+    const m = nextMsg(ws);
     ws.send(hello('hashed-secret', 'uuid-9', 'stb-09'));
-    await wait(100);
+    expect((await m).t).toBe('enrolled');
     expect(db.prepare('SELECT name FROM stations').all()).toEqual([{ name: 'stb-09' }]);
   });
   it('a legacy plaintext enroll token is hashed in place on first read', async () => {

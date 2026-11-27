@@ -33,6 +33,7 @@ export class FakeAgent {
     this.ws.on('error', () => {});
     this.ws.on('message', (d) => {
       const m = JSON.parse(d.toString()) as Record<string, unknown>;
+      if (m.t === 'enrolled') { this.token = String(m.token); return; } // per-station token from now on
       this.received.push(m);
       if (m.t === 'cmd' && this.autoReply !== null) this.replyCmd(String(m.id), this.autoReply);
     });

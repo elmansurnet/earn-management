@@ -1,8 +1,8 @@
 import type http from 'node:http';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import type { Database } from 'better-sqlite3';
-import { parseAgentMessage, type Hello } from '../protocol.js';
+import { parseAgentMessage, type Enrolled, type Hello } from '../protocol.js';
 import type { Bus } from '../bus.js';
 
 const MAX_AGE_MS = 7 * 24 * 3600_000;
@@ -10,6 +10,10 @@ const MAX_FUTURE_MS = 5 * 60_000;
 const MAX_PAYLOAD = 1024 * 1024;
 const DEFAULT_HELLO_TIMEOUT_MS = 10_000;
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+/** Same rule as the browser socket routes and the API (spec: station names are path-safe). */
+export const STATION_RE = /^[A-Za-z0-9._-]{1,64}$/;
+/** token_hash value meaning "the enroll token may re-enroll this station once" (set from the UI). */
+export const REENROLL = '';
 
 function safeEqualHex(a: string, b: string): boolean {
   const x = Buffer.from(a), y = Buffer.from(b);
@@ -54,7 +58,9 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
     return h;
   }
   const insStation = db.prepare('INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES (?,?,?)');
-  const updUuid = db.prepare('UPDATE stations SET earnapp_uuid = ? WHERE id = ?');
+  // A null uuid (e.g. `earnapp showid` failed after a reboot) never erases a known mapping.
+  const updUuid = db.prepare('UPDATE stations SET earnapp_uuid = COALESCE(?, earnapp_uuid) WHERE id = ?');
+  const setToken = db.prepare('UPDATE stations SET token_hash = ? WHERE id = ?');
   const insSample = db.prepare(
     `INSERT OR REPLACE INTO samples(station_id, ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active, earnapp_since_s)
      VALUES (?,?,?,?,?,?,?,?,?)`);
@@ -63,17 +69,32 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
   const insIp = db.prepare('INSERT INTO ip_history(station_id, ip, from_ts) VALUES (?,?,?)');
   const insEvent = db.prepare('INSERT INTO events(station_id, ts, kind, detail) VALUES (?,?,?,?)');
 
-  function authenticate(h: Hello): number | null {
+  /**
+   * Enroll flow (spec §6.1, per-STB token): a known station authenticates only with its own
+   * token. The shared enroll token is accepted only for an unknown station, or for one whose
+   * re-enroll was allowed from the UI (token_hash cleared); the server then issues a fresh
+   * random per-station token, stores only its hash and returns it (`enrolled`).
+   * Legacy rows whose hash is the enroll token hash (enrolled before per-station tokens) are
+   * migrated the same way on their next hello.
+   */
+  function authenticate(h: Hello): { id: number; issued?: string } | null {
     const hash = sha256(h.token);
     const row = getStation.get(h.station) as { id: number; token_hash: string } | undefined;
-    if (row) {
-      if (!safeEqualHex(row.token_hash, hash)) return null;
-      updUuid.run(h.earnapp_uuid, row.id);
-      return row.id;
-    }
     const enroll = enrollHash();
-    if (!enroll || !safeEqualHex(enroll, hash)) return null;
-    return Number(insStation.run(h.station, h.earnapp_uuid, hash).lastInsertRowid);
+    const isEnroll = !!enroll && safeEqualHex(enroll, hash);
+    if (row && row.token_hash !== REENROLL && safeEqualHex(row.token_hash, hash) && !isEnroll) {
+      updUuid.run(h.earnapp_uuid, row.id);
+      return { id: row.id };
+    }
+    if (!isEnroll) return null;
+    if (row && row.token_hash !== REENROLL && !safeEqualHex(row.token_hash, enroll)) return null; // enrolled: own token only
+    const issued = randomBytes(32).toString('base64url');
+    if (row) {
+      setToken.run(sha256(issued), row.id);
+      updUuid.run(h.earnapp_uuid, row.id);
+      return { id: row.id, issued };
+    }
+    return { id: Number(insStation.run(h.station, h.earnapp_uuid, sha256(issued)).lastInsertRowid), issued };
   }
 
   function onConnection(ws: WebSocket): void {
@@ -101,9 +122,12 @@ export function attachIngest(server: http.Server, db: Database, bus: Bus, opts: 
       const now = Date.now();
       if (stationId === null) {
         if (msg.t !== 'hello') return reject();
-        const id = authenticate(msg);
-        if (id === null) return reject();
+        if (!STATION_RE.test(msg.station)) return ws.close(4400, 'invalid station name');
+        const auth = authenticate(msg);
+        if (auth === null) return reject();
+        const id = auth.id;
         stationId = id;
+        if (auth.issued) ws.send(JSON.stringify({ t: 'enrolled', token: auth.issued } satisfies Enrolled));
         stationName = msg.station;
         const old = connected.get(msg.station);
         connected.set(msg.station, ws);

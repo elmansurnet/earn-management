@@ -132,7 +132,7 @@ export function attachBrowserSockets(server: http.Server, d: SocketDeps): WebSoc
   function onTerminal(ws: WebSocket, station: string, id: number, query: URLSearchParams, alive: () => boolean): void {
     let t;
     try {
-      t = bridge.open(station, dims(query.get('cols'), 80), dims(query.get('rows'), 24));
+      t = bridge.open(station, id, dims(query.get('cols'), 80), dims(query.get('rows'), 24));
     } catch (e) {
       ws.send(`terminal not available: ${(e as Error).message}`);
       ws.close(1011, 'unavailable');
