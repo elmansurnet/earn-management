@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ApiError, getStation, repair, streamCommands } from '../api';
+import { ApiError, getStation, reenroll, repair, streamCommands } from '../api';
 import { Sparkline } from '../components/Sparkline';
 import { TerminalView } from '../components/TerminalView';
 import { CAUSE_LABEL, fmtDuration, fmtTime, STATUS_LABEL } from '../format';
@@ -15,6 +15,8 @@ export function StationDetail({ name }: { name: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [term, setTerm] = useState<'none' | 'station' | 'breakglass'>('none');
   const [rebootArmed, setRebootArmed] = useState(false);
+  const [repairArmed, setRepairArmed] = useState(false);
+  const [reenrollArmed, setReenrollArmed] = useState(false);
 
   const load = useCallback(() => {
     getStation(name).then((x) => { setD(x); setError(null); }).catch((e) => {
@@ -40,6 +42,21 @@ export function StationDetail({ name }: { name: string }) {
     try { await repair([name]); setNotice(`Perbaikan dimulai untuk ${name}`); } catch (e) { setNotice(e instanceof ApiError ? e.message : 'Gagal memulai perbaikan'); }
   };
 
+  // The ladder may reboot after 5 min; on a healthy STB that needs an explicit second click.
+  const isBad = d?.station.status === 'disconnected' || d?.station.status === 'offline';
+  const clickRepair = () => {
+    if (!isBad && !repairArmed) { setRepairArmed(true); return; }
+    setRepairArmed(false);
+    void doRepair();
+  };
+
+  const clickReenroll = async () => {
+    if (!reenrollArmed) { setReenrollArmed(true); return; }
+    setReenrollArmed(false);
+    setNotice(null);
+    try { await reenroll(name); setNotice(`Enroll ulang diizinkan untuk ${name}: pasang ulang agent dengan enroll token`); } catch (e) { setNotice(e instanceof ApiError ? e.message : 'Gagal mengizinkan enroll ulang'); }
+  };
+
   const doReboot = () => {
     if (!rebootArmed) { setRebootArmed(true); return; }
     setRebootArmed(false);
@@ -63,11 +80,12 @@ export function StationDetail({ name }: { name: string }) {
       </div>
       {notice && <div className="banner">{notice}</div>}
       <div className="acts-row">
-        <button className="btn pri" onClick={() => void doRepair()}>Perbaiki sekarang</button>
+        <button className="btn pri" onClick={clickRepair} onBlur={() => setRepairArmed(false)}>{repairArmed ? 'Klik lagi: STB sehat, tetap perbaiki?' : 'Perbaiki sekarang'}</button>
         <button className="btn" onClick={() => void runPreset('restart_earnapp')}>Restart EarnApp</button>
         <button className="btn dng" onClick={doReboot} onBlur={() => setRebootArmed(false)}>{rebootArmed ? 'Klik lagi untuk reboot' : 'Reboot'}</button>
         <button className="btn" onClick={() => setTerm((t) => (t === 'station' ? 'none' : 'station'))}>Terminal</button>
         <button className="btn dng" onClick={() => setTerm((t) => (t === 'breakglass' ? 'none' : 'breakglass'))}>SSH darurat</button>
+        <button className="btn" onClick={() => void clickReenroll()} onBlur={() => setReenrollArmed(false)}>{reenrollArmed ? 'Klik lagi untuk izinkan enroll ulang' : 'Izinkan enroll ulang'}</button>
       </div>
       {term !== 'none' && (
         <div className="sec">

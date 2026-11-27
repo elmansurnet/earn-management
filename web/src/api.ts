@@ -1,4 +1,4 @@
-import type { AuditEntry, CommandBody, CommandLine, Overview, SettingsPatch, SettingsView, StationDetail } from './types';
+import type { AuditEntry, CommandBody, CommandDetail, CommandLine, CommandSummary, Overview, SettingsPatch, SettingsView, StationDetail } from './types';
 
 export const LOGOUT_EVENT = 'earnapp:logout';
 
@@ -49,7 +49,14 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
 
 export const getOverview = () => api<Overview>('GET', '/api/overview');
 export const getPresets = () => api<Record<string, string>>('GET', '/api/presets');
-export const repair = (targets: string[]) => api<{ started: string[] }>('POST', '/api/repair', { targets });
+/** More than one target needs `confirm` = the count the owner typed (server answers 409 otherwise). */
+export const repair = (targets: string[], confirm?: number) =>
+  api<{ started: string[] }>('POST', '/api/repair', confirm === undefined ? { targets } : { targets, confirm });
+export const getCommands = (limit: number, before?: number) =>
+  api<CommandSummary[]>('GET', `/api/commands?limit=${limit}${before === undefined ? '' : `&before=${before}`}`);
+export const getCommand = (id: string) => api<CommandDetail>('GET', `/api/commands/${encodeURIComponent(id)}`);
+/** Lets the shared enroll token enroll this STB once more (agent reinstall); its current token stops working. */
+export const reenroll = (name: string) => api<{ ok: true }>('POST', `/api/stations/${encodeURIComponent(name)}/reenroll`);
 export const logout = () => api<void>('POST', '/api/logout');
 export const getStation = (name: string) => api<StationDetail>('GET', `/api/stations/${encodeURIComponent(name)}`);
 export const getSettings = () => api<SettingsView>('GET', '/api/settings');
@@ -84,11 +91,17 @@ export async function* streamCommands(body: CommandBody): AsyncGenerator<Command
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
-      if (line) yield parseLine(line);
+      if (line && !isHeartbeat(line)) yield parseLine(line);
     }
     if (done) break;
   }
-  if (buf.trim()) yield parseLine(buf.trim());
+  const rest = buf.trim();
+  if (rest && !isHeartbeat(rest)) yield parseLine(rest);
+}
+
+/** The server writes {"heartbeat":true} every 15 s so proxies keep a slow stream open. */
+function isHeartbeat(line: string): boolean {
+  try { return (JSON.parse(line) as { heartbeat?: unknown } | null)?.heartbeat === true; } catch { return false; }
 }
 
 /** One bad line must not abort the stream: report it as a per-line error and carry on. */

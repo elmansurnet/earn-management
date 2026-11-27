@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ApiError, getAudit, getPresets, streamCommands } from '../api';
+import { ApiError, getAudit, getCommand, getCommands, getPresets, streamCommands } from '../api';
 import { ConfirmBulk } from '../components/ConfirmBulk';
 import { PresetPicker } from '../components/PresetPicker';
 import { TerminalView } from '../components/TerminalView';
 import { fmtTime } from '../format';
 import { useRoute } from '../router';
 import { useOverview } from '../store';
-import type { AuditEntry, CommandBody, CommandLine } from '../types';
+import type { AuditEntry, CommandBody, CommandDetail, CommandLine, CommandSummary } from '../types';
 
 const AUDIT_PAGE = 50;
+const HISTORY_PAGE = 20;
 const DEFAULT_TIMEOUT_S = 30;
+/** Server cap (MAX_TIMEOUT_S); longer jobs belong in a detached script. */
+const MAX_TIMEOUT_S = 600;
 
 type Kind = 'ok' | 'err' | 'timeout';
 function classify(l: CommandLine): Kind {
@@ -40,6 +43,58 @@ const auditDetail = (d: unknown): string => {
   const s = typeof d === 'string' ? d : JSON.stringify(d);
   return s.length > 200 ? `${s.slice(0, 200)}…` : s;
 };
+
+function resultText(r: CommandDetail['results'][number]): string {
+  if (r.error) return `galat: ${r.error}`;
+  if (r.timedOut) return 'timeout';
+  return r.exitCode === 0 ? 'sukses' : `exit ${r.exitCode}`;
+}
+
+/** Command history (spec 6.8): every command, which STB, result; persisted server-side. */
+function History() {
+  const [rows, setRows] = useState<CommandSummary[]>([]);
+  const [open, setOpen] = useState<Record<string, CommandDetail | 'loading' | 'error'>>({});
+  useEffect(() => { getCommands(HISTORY_PAGE).then(setRows).catch(() => {}); }, []);
+  const toggle = (id: string) => {
+    if (open[id]) { setOpen((o) => { const x = { ...o }; delete x[id]; return x; }); return; }
+    setOpen((o) => ({ ...o, [id]: 'loading' }));
+    getCommand(id).then((d) => setOpen((o) => ({ ...o, [id]: d }))).catch(() => setOpen((o) => ({ ...o, [id]: 'error' })));
+  };
+  return (
+    <div className="sec">
+      <h3>Riwayat perintah</h3>
+      {rows.length === 0 && <div className="mut">Belum ada perintah.</div>}
+      {rows.length > 0 && (
+        <table><thead><tr><th>Waktu</th><th>Sumber</th><th>Perintah</th><th>STB</th><th>Gagal/selesai</th><th></th></tr></thead><tbody>
+          {rows.map((c) => {
+            const d = open[c.id];
+            return [
+              <tr key={c.id} data-testid={`cmd-${c.id}`}>
+                <td>{fmtTime(c.ts)}</td><td>{c.source ?? '—'}</td><td className="mut">{c.kind}: {c.body ?? ''}</td>
+                <td>{c.targets.length <= 3 ? c.targets.join(', ') : `${c.targets.length} STB`}</td>
+                <td>{c.failed}/{c.done}</td>
+                <td><button className="btn" aria-expanded={!!d} onClick={() => toggle(c.id)}>Hasil</button></td>
+              </tr>,
+              d && (
+                <tr key={`${c.id}-d`}><td colSpan={6}>
+                  {d === 'loading' && <span className="mut">Memuat…</span>}
+                  {d === 'error' && <span className="mut">Gagal memuat hasil</span>}
+                  {typeof d === 'object' && d.results.length === 0 && <span className="mut">Belum ada hasil.</span>}
+                  {typeof d === 'object' && d.results.map((r) => (
+                    <div key={r.station} className={`res ${r.error || r.timedOut || r.exitCode !== 0 ? 'err' : 'ok'}`} data-testid={`cmdres-${c.id}-${r.station}`}>
+                      <b>{r.station}</b> · {resultText(r)}
+                      {(r.stdout || r.stderr) && <details><summary>Keluaran{r.truncated ? ' (dipotong)' : ''}</summary><pre>{[r.stdout, r.stderr].filter(Boolean).join('\n--- stderr ---\n')}</pre></details>}
+                    </div>
+                  ))}
+                </td></tr>
+              ),
+            ];
+          })}
+        </tbody></table>
+      )}
+    </div>
+  );
+}
 
 export function Commands() {
   const { overview } = useOverview();
@@ -87,7 +142,7 @@ export function Commands() {
   });
 
   const timeoutNum = Number(timeoutS);
-  const timeoutOk = Number.isInteger(timeoutNum) && timeoutNum >= 1 && timeoutNum <= 3600;
+  const timeoutOk = Number.isInteger(timeoutNum) && timeoutNum >= 1 && timeoutNum <= MAX_TIMEOUT_S;
   const canRun = !running && targets.length > 0 && timeoutOk && (mode === 'preset' ? preset !== '' : script.trim() !== '');
 
   const run = async (body: CommandBody) => {
@@ -142,7 +197,7 @@ export function Commands() {
           )}
           {!interactive && (
             <div className="acts-row">
-              <label className="mut">Timeout (dtk) <input className="search" style={{ width: 80, flex: 'none' }} type="number" min={1} max={3600} aria-label="Timeout" value={timeoutS} onChange={(e) => setTimeoutS(e.target.value)} /></label>
+              <label className="mut">Timeout (dtk) <input className="search" style={{ width: 80, flex: 'none' }} type="number" min={1} max={MAX_TIMEOUT_S} aria-label="Timeout" value={timeoutS} onChange={(e) => setTimeoutS(e.target.value)} /></label>
               <button className="btn pri" disabled={!canRun} onClick={request}>Jalankan</button>
             </div>
           )}
@@ -152,6 +207,7 @@ export function Commands() {
       {interactive && <div className="sec"><h3>Terminal {targets[0]}</h3><TerminalView key={targets[0]} url={`/terminal/${encodeURIComponent(targets[0]!)}`} /></div>}
       {notice && <div className="banner">{notice}</div>}
       {results.length > 0 && <div className="sec"><h3>Hasil</h3>{results.map((l) => <Result key={l.station} line={l} />)}</div>}
+      <History />
       <div className="sec">
         <h3>Log audit</h3>
         {audit.length === 0 && <div className="mut">Belum ada catatan.</div>}

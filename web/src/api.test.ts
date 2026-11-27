@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError, LOGOUT_EVENT, setCsrf, streamCommands } from './api';
+import { api, ApiError, getCommand, getCommands, LOGOUT_EVENT, reenroll, repair, setCsrf, streamCommands } from './api';
 import type { CommandBody, CommandLine } from './types';
 
 const enc = new TextEncoder();
@@ -150,5 +150,36 @@ describe('streamCommands', () => {
     await expect(collect()).rejects.toMatchObject({ status: 401 });
     expect(h).toHaveBeenCalledTimes(1);
     window.removeEventListener(LOGOUT_EVENT, h);
+  });
+});
+
+describe('final review: heartbeat, repair confirm, history, re-enroll', () => {
+  beforeEach(() => setCsrf('tok'));
+  const L = (station: string): CommandLine => ({ station, result: { exit_code: 0, stdout: 'ok', stderr: '', timed_out: false } });
+
+  it('streamCommands ignores {"heartbeat":true} keep-alive lines', async () => {
+    fetchMock.mockResolvedValue(streamOf(text('{"heartbeat":true}\n', JSON.stringify(L('A')) + '\n{"heartbeat":true}\n', '{"heartbeat":true}')));
+    const out: CommandLine[] = [];
+    for await (const l of streamCommands({ targets: ['A'], spec: { kind: 'preset', name: 'status' } })) out.push(l);
+    expect(out).toEqual([L('A')]);
+  });
+
+  it('repair sends confirm only when given (bulk), single target without', async () => {
+    fetchMock.mockImplementation(async () => json({ started: [] }, 202));
+    await repair(['A']);
+    await repair(['A', 'B'], 2);
+    expect(JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string)).toEqual({ targets: ['A'] });
+    expect(JSON.parse((fetchMock.mock.calls[1]![1] as RequestInit).body as string)).toEqual({ targets: ['A', 'B'], confirm: 2 });
+  });
+
+  it('getCommands / getCommand / reenroll hit the right endpoints', async () => {
+    fetchMock.mockImplementation(async () => json([]));
+    await getCommands(20, 1234);
+    await getCommand('abc-1');
+    await reenroll('STB 1');
+    expect(fetchMock.mock.calls.map((c) => [c[0], (c[1] as RequestInit).method])).toEqual([
+      ['/api/commands?limit=20&before=1234', 'GET'], ['/api/commands/abc-1', 'GET'], ['/api/stations/STB%201/reenroll', 'POST'],
+    ]);
+    expect(headersOf(2)['x-csrf-token']).toBe('tok');
   });
 });

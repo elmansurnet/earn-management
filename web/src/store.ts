@@ -26,7 +26,12 @@ export function startLive(o: LiveOptions): () => void {
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
 
-  const emit = (d: Overview) => { if (stopped || d.ts < lastTs) return; lastTs = d.ts; o.onOverview(d); }; // never go back in time
+  // Never go back in time within one connection; a frame without a usable ts is ignored.
+  const emit = (d: Overview) => {
+    if (stopped || typeof d?.ts !== 'number' || !Number.isFinite(d.ts) || d.ts < lastTs) return;
+    lastTs = d.ts;
+    o.onOverview(d);
+  };
   const poll = () => { fetchOverview().then(emit).catch(() => {}); };
   const scheduleReconnect = () => {
     clearTimeout(reconnectTimer);
@@ -41,7 +46,8 @@ export function startLive(o: LiveOptions): () => void {
     let sock: WebSocket;
     try { sock = createSocket(); } catch { startPolling(); scheduleReconnect(); return; }
     ws = sock;
-    sock.onopen = () => { retry = 1000; stopPolling(); o.onConnection?.(true); };
+    // Reset the guard on every (re)connect: after a server restart its clock may be behind the last frame.
+    sock.onopen = () => { retry = 1000; lastTs = -Infinity; stopPolling(); o.onConnection?.(true); };
     sock.onmessage = (ev) => {
       try {
         const m = JSON.parse(String(ev.data)) as LiveMessage;

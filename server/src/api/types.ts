@@ -111,6 +111,18 @@ export interface SettingsPatch {
 /** One NDJSON line of POST /api/commands. */
 export interface CommandLine { station: string; result: CmdResult | { error: string } }
 
+/** GET /api/commands: one row per command (newest first). */
+export interface CommandSummary {
+  id: string; ts: number; kind: string; body: string | null; source: string | null;
+  targets: string[]; done: number; failed: number;
+}
+export interface CommandResultRow {
+  station: string; ts: number | null; exitCode: number | null; stdout: string; stderr: string;
+  timedOut: boolean; error: string | null; truncated: boolean;
+}
+/** GET /api/commands/:id: per-station results (output truncated to 16 KB per stream). */
+export interface CommandDetail extends CommandSummary { results: CommandResultRow[] }
+
 export interface AuditEntry { id: number; ts: number; action: string; detail: unknown }
 
 /** Messages pushed on the /live WebSocket. */

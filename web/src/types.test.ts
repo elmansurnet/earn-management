@@ -37,7 +37,7 @@ describe('web/src/types.ts mirrors server/src/api/types.ts', () => {
     expect(web.get('StationRow')).toContain('sharedIp');
   });
 
-  for (const n of ['Kpis', 'StationRow', 'AttentionItem', 'Overview', 'SamplePoint', 'StationDetail', 'SettingsView', 'SettingsPatch', 'AuditEntry']) {
+  for (const n of ['Kpis', 'StationRow', 'AttentionItem', 'Overview', 'SamplePoint', 'StationDetail', 'SettingsView', 'SettingsPatch', 'AuditEntry', 'CommandSummary', 'CommandResultRow', 'CommandDetail']) {
     it(`${n} has the same field names`, () => {
       expect(web.get(n)).toBeDefined();
       expect(web.get(n)).toEqual(server.get(n));

@@ -137,4 +137,21 @@ describe('startLive', () => {
     expect(fetchOverview.mock.calls.length).toBe(n);
     expect(FakeSocket.all).toHaveLength(1);
   });
+
+  it('final review: lastTs resets on reconnect (server clock stepped back) and frames without a valid ts are ignored', async () => {
+    const { got, stop } = setup(vi.fn(async () => ov(0)));
+    await flush();
+    FakeSocket.all[0]!.open();
+    FakeSocket.all[0]!.push(ov(5000));
+    FakeSocket.all[0]!.push({ ...ov(0), ts: NaN } as Overview);
+    FakeSocket.all[0]!.onmessage?.({ data: JSON.stringify({ type: 'overview', data: { ...ov(0), ts: undefined } }) });
+    expect(got.every((o) => Number.isFinite(o.ts))).toBe(true);
+    expect(got.at(-1)!.ts).toBe(5000);
+    FakeSocket.all[0]!.drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    FakeSocket.all[1]!.open();
+    FakeSocket.all[1]!.push(ov(3000)); // server restarted with a clock 2 s behind
+    expect(got.at(-1)!.ts).toBe(3000);
+    stop();
+  });
 });

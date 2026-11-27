@@ -13,6 +13,9 @@ const h = vi.hoisted(() => ({
   getPresets: vi.fn(),
   repair: vi.fn(),
   streamCommands: vi.fn(),
+  getCommands: vi.fn(),
+  getCommand: vi.fn(),
+  reenroll: vi.fn(),
 }));
 
 vi.mock('../store', () => ({ useOverview: () => h.state }));
@@ -23,6 +26,7 @@ vi.mock('../api', () => {
   return {
     ApiError, LOGOUT_EVENT: 'earnapp:logout', login: h.login, logout: h.logout, getStation: h.getStation, getSettings: h.getSettings,
     putSettings: h.putSettings, getAudit: h.getAudit, getPresets: h.getPresets, repair: h.repair, streamCommands: h.streamCommands,
+    getCommands: h.getCommands, getCommand: h.getCommand, reenroll: h.reenroll,
   };
 });
 vi.mock('../components/TerminalView', () => ({ TerminalView: ({ url }: { url: string }) => <div data-testid="terminal" data-url={url} /> }));
@@ -49,7 +53,9 @@ async function* lines(ls: CommandLine[]): AsyncGenerator<CommandLine> { for (con
 const okRes = { exit_code: 0, stdout: 'hello', stderr: '', timed_out: false };
 
 beforeEach(() => {
-  for (const k of ['login', 'logout', 'getStation', 'getSettings', 'putSettings', 'getAudit', 'getPresets', 'repair', 'streamCommands'] as const) h[k].mockReset();
+  for (const k of ['login', 'logout', 'getStation', 'getSettings', 'putSettings', 'getAudit', 'getPresets', 'repair', 'streamCommands', 'getCommands', 'getCommand', 'reenroll'] as const) h[k].mockReset();
+  h.getCommands.mockResolvedValue([]);
+  h.reenroll.mockResolvedValue({ ok: true });
   h.getPresets.mockResolvedValue({ restart_earnapp: 'Restart EarnApp', reboot: 'Reboot perangkat', status: 'Cek status' });
   h.getAudit.mockResolvedValue([]);
   h.repair.mockResolvedValue({ started: [] });
@@ -392,7 +398,24 @@ describe('StationDetail', () => {
     expect(h.streamCommands).toHaveBeenCalledWith({ targets: ['STB-1'], spec: { kind: 'preset', name: 'reboot' } });
   });
 
-  it('Perbaiki sekarang and Restart EarnApp hit the right endpoints', async () => {
+  it('Perbaiki sekarang on a healthy STB needs a second click (it may reboot after 5 min)', async () => {
+    h.getStation.mockResolvedValue({ ...detail(), station: st(1, { status: 'earning' }) });
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Perbaiki sekarang' }));
+    expect(h.repair).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Klik lagi: STB sehat, tetap perbaiki?' }));
+    await waitFor(() => expect(h.repair).toHaveBeenCalledWith(['STB-1']));
+  });
+
+  it('Izinkan enroll ulang needs a second click, then calls reenroll', async () => {
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Izinkan enroll ulang' }));
+    expect(h.reenroll).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Klik lagi untuk izinkan enroll ulang' }));
+    await waitFor(() => expect(h.reenroll).toHaveBeenCalledWith('STB-1'));
+  });
+
+  it('Perbaiki sekarang (bad STB: one click) and Restart EarnApp hit the right endpoints', async () => {
     await mount();
     fireEvent.click(screen.getByRole('button', { name: 'Perbaiki sekarang' }));
     await waitFor(() => expect(h.repair).toHaveBeenCalledWith(['STB-1']));
@@ -414,5 +437,28 @@ describe('IpEarning', () => {
     expect(screen.getByText('1.2.3.4')).toBeInTheDocument();
     const shared = screen.getByText('5.6.7.8').closest('.ip') as HTMLElement;
     expect(within(shared).getByText('STB-2')).toBeInTheDocument();
+  });
+});
+
+describe('final review I2: command history on the Commands page', () => {
+  it('lists recent commands and expands one to show per-STB results', async () => {
+    h.getCommands.mockResolvedValue([{ id: 'c1', ts: Date.now(), kind: 'preset', body: 'restart_earnapp', source: 'auto_repair', targets: ['STB-2'], done: 1, failed: 1 }]);
+    h.getCommand.mockResolvedValue({
+      id: 'c1', ts: Date.now(), kind: 'preset', body: 'restart_earnapp', source: 'auto_repair', targets: ['STB-2'], done: 1, failed: 1,
+      results: [{ station: 'STB-2', ts: Date.now(), exitCode: null, stdout: '', stderr: '', timedOut: false, error: 'station offline', truncated: false }],
+    });
+    render(<Commands />);
+    const row = await screen.findByTestId('cmd-c1');
+    expect(row).toHaveTextContent('restart_earnapp');
+    expect(row).toHaveTextContent('auto_repair');
+    expect(row).toHaveTextContent('1/1');
+    fireEvent.click(within(row).getByRole('button', { name: 'Hasil' }));
+    await waitFor(() => expect(h.getCommand).toHaveBeenCalledWith('c1'));
+    expect(await screen.findByTestId('cmdres-c1-STB-2')).toHaveTextContent('station offline');
+  });
+
+  it('timeout input is capped at 600 s', async () => {
+    render(<Commands />);
+    expect(screen.getByLabelText('Timeout')).toHaveAttribute('max', '600');
   });
 });

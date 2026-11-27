@@ -4,15 +4,8 @@ import type { CmdResult } from '../protocol.js';
 /** Output returned by the history API per stream (the full 64 KB stays in the DB). */
 export const HISTORY_OUTPUT_BYTES = 16_384;
 
-export interface CommandSummary {
-  id: string; ts: number; kind: string; body: string | null; source: string | null;
-  targets: string[]; done: number; failed: number;
-}
-export interface CommandResultRow {
-  station: string; ts: number | null; exitCode: number | null; stdout: string; stderr: string;
-  timedOut: boolean; error: string | null; truncated: boolean;
-}
-export interface CommandDetail extends CommandSummary { results: CommandResultRow[] }
+import type { CommandDetail, CommandSummary } from '../api/types.js';
+export type { CommandDetail, CommandResultRow, CommandSummary } from '../api/types.js';
 
 function cut(s: string): { s: string; cut: boolean } {
   const b = Buffer.from(s);
