@@ -378,6 +378,58 @@ describe('e2e with simulated agents (spec 6.1-6.8)', () => {
     await waitFor(async () => (await overview()).attention.length === 0, 5000, 'all recovered');
   });
 
+  it('(i) site-wide outage: all agents drop, dashboard shows uptime 0 meanwhile, agents reconnect and replay link_down: NO repair, one grouped alert', async () => {
+    await putSettings({ auto_repair_global: true }); // every station would be repaired if not held
+    const n = agents.length;
+    expect(n).toBeGreaterThanOrEqual(10);
+    advance(11 * MIN); // earlier scenarios' events leave the 10 min diagnosis window
+    await sampleAll();
+    await poll();
+    tick(TRACK_MS);
+    await waitFor(async () => (await overview()).attention.length === 0, 5000, 'all healthy before the outage');
+    const before = telegram.length;
+    const cmdsBefore = agents.map((a) => a.cmds.length);
+    const t0 = Date.now();
+    // The wifi.id link drops: every agent loses the server at once.
+    await Promise.all(agents.map((a) => a.close()));
+    for (const d of dash.values()) d.uptime = 0; // the VPS still reaches EarnApp: every device shows uptime 0
+    advance(90_000);
+    tick(TRACK_MS);
+    await waitFor(async () => (await overview()).stations.every((s) => s.status === 'offline'), 5000, 'all offline');
+    for (let i = 0; i < 3; i++) { await poll(); advance(5 * MIN); }
+    tick(TRACK_MS);
+
+    // The link returns: agents reconnect and replay what they buffered (link_down + samples, own ts).
+    for (const a of agents) {
+      await a.connect();
+      a.event('link_down', 'carrier lost', t0 + 2000);
+      for (const dt of [15_000, 5 * MIN, 10 * MIN]) a.sample({ ts: t0 + dt });
+    }
+    await sampleAll();
+    tick(TRACK_MS);
+    await poll(); // EarnApp is still reconnecting: one more uptime 0 poll right after the link returns
+    await sampleAll();
+    tick(TRACK_MS);
+    for (const d of dash.values()) d.uptime = 9000;
+    await poll();
+    await sampleAll();
+    await waitFor(async () => (await overview()).attention.length === 0, 5000, 'all recovered');
+    advance(3 * MIN);
+    await sampleAll();
+    tick(TRACK_MS);
+    await sleep(200);
+    await Promise.all(agents.map((a) => a.sync()));
+
+    expect(agents.map((a) => a.cmds.length)).toEqual(cmdsBefore); // no restart_earnapp / reboot anywhere
+    const fresh = telegram.slice(before);
+    const problems = fresh.filter((t) => t.includes('bermasalah'));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(new RegExp(`^${n} STB bermasalah:`));
+    expect(fresh.filter((t) => /^STB .* bermasalah/.test(t))).toEqual([]); // no individual problem messages
+    // Cause re-diagnosed from the replayed events: link_down, not unknown.
+    for (const a of agents) expect(outagesOf(a.station).at(-1)).toMatchObject({ cause: 'link_down', kind: 'offline' });
+  });
+
   it('(h) security smoke: unauthenticated API and /live are refused; encoded path does not bypass', async () => {
     expect((await http('GET', '/api/overview', undefined, false)).status).toBe(401);
     expect((await http('GET', '/%61pi/overview', undefined, false)).status).not.toBe(200);

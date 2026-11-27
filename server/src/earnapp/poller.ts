@@ -1,6 +1,6 @@
 import type { Database } from 'better-sqlite3';
 import type { Bus } from '../bus.js';
-import { deriveStatus, OFFLINE_AFTER_MS } from '../status.js';
+import { loadStationStates } from '../api/stationState.js';
 import { recordTransition } from '../analytics/outages.js';
 import { SessionExpiredError, type SessionProvider } from './session.js';
 
@@ -25,33 +25,17 @@ export class Poller {
     })();
   }
 
+  /** Same derivation as the StatusTracker (loadStationStates), so both always agree on the status. */
   private updateOutages(now: number, fresh: boolean): void {
-    const get = (k: string) => (this.db.prepare('SELECT value v FROM settings WHERE key=?').get(k) as { v: string } | undefined)?.v;
-    const idleMin = Number(get('idle_threshold_min'));
+    const v = (this.db.prepare("SELECT value v FROM settings WHERE key='idle_threshold_min'").get() as { v: string } | undefined)?.v;
+    const idleMin = Number(v);
     const idleThresholdMs = (Number.isFinite(idleMin) && idleMin > 0 ? idleMin : 90) * 60_000;
-    const stations = this.db.prepare('SELECT id, earnapp_uuid u FROM stations WHERE earnapp_uuid IS NOT NULL').all() as { id: number; u: string }[];
-    const samples = this.db.prepare('SELECT ts, uptime_s, earnapp_active a FROM samples WHERE station_id=? ORDER BY ts DESC LIMIT 2');
-    const snaps = this.db.prepare('SELECT ts, earned, uptime_ms FROM earn_snapshots WHERE uuid=? ORDER BY ts DESC');
-    for (const st of stations) {
+    for (const s of loadStationStates(this.db, now, idleThresholdMs, fresh)) {
+      if (!s.uuid || !s.last) continue;
       try {
-      const [last, prev] = samples.all(st.id) as { ts: number; uptime_s: number | null; a: number | null }[];
-      const sn = snaps.all(st.u) as { ts: number; earned: number | null; uptime_ms: number | null }[];
-      if (!last) continue;
-      let since = 0;
-      if (sn.length) {
-        let oldest = sn[0].ts;
-        for (const r of sn) { if (r.earned !== sn[0].earned) break; oldest = r.ts; }
-        since = sn[0].ts - oldest;
-      }
-      const status = deriveStatus({
-        now, lastSampleTs: last?.ts ?? null, earnappActive: !!last?.a,
-        dashUptimeMs: !fresh ? [] : sn.slice(0, 2).map((r) => r.uptime_ms ?? -1), earnedUnchangedMs: since, idleThresholdMs,
-      });
-      const resets = !!last && !!prev && last.uptime_s != null && prev.uptime_s != null && last.uptime_s < prev.uptime_s;
-      const fromTs = status === 'offline' ? Math.min(now, last.ts + OFFLINE_AFTER_MS) : now;
-      recordTransition(this.db, st.id, status, now, resets, fromTs, !fresh);
+        recordTransition(this.db, s.id, s.status, now, s.uptimeResets, s.fromTs, !fresh);
       } catch (e) {
-        this.log(`outage tracking failed for station ${st.id}`, e);
+        this.log(`outage tracking failed for station ${s.id}`, e);
       }
     }
   }

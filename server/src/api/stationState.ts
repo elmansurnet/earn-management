@@ -25,6 +25,18 @@ export interface StationState {
 }
 
 /**
+ * The two latest dashboard uptimes usable as evidence for `disconnected` (spec §6.2). A snapshot
+ * taken while the station was offline (e.g. a site-wide internet outage: the VPS still sees every
+ * device at uptime 0) says nothing about EarnApp after the link returns, so only snapshots taken
+ * after the end of the station's latest offline outage count; while one is open, none do.
+ * Fewer than two usable snapshots means "no dashboard evidence" (deriveStatus needs two zeros).
+ */
+export function dashEvidence(sn: { ts: number; uptime_ms: number | null }[], lastOffline: { t: number | null } | undefined): number[] {
+  const cutoff = lastOffline === undefined ? -Infinity : lastOffline.t ?? Infinity;
+  return sn.slice(0, 2).filter((r) => r.ts > cutoff).map((r) => r.uptime_ms ?? -1);
+}
+
+/**
  * Status of every station in `stations` (dashboard-only devices are not included), derived
  * exactly like the poller does (spec §6.2). `fresh` = the latest dashboard poll succeeded;
  * stale dashboard data is not used for the "uptime 0 twice" rule.
@@ -36,6 +48,8 @@ export function loadStationStates(db: Database, now: number, idleThresholdMs: nu
   // Bounded: only the snapshots needed to measure "earned unchanged" beyond the idle threshold.
   const snaps = db.prepare('SELECT ts, earned, uptime_ms FROM earn_snapshots WHERE uuid=? AND ts >= ? ORDER BY ts DESC');
   const outage = db.prepare('SELECT from_ts f, cause c FROM outages WHERE station_id=? AND to_ts IS NULL ORDER BY from_ts DESC LIMIT 1');
+  // Outages never overlap per station, so the latest offline outage also has the latest end.
+  const lastOffline = db.prepare("SELECT to_ts t FROM outages WHERE station_id=? AND kind='offline' ORDER BY from_ts DESC LIMIT 1");
   return stations.map((st) => {
     const [last, prev] = samples.all(st.id) as SampleRow[];
     const sn = st.u ? (snaps.all(st.u, now - idleThresholdMs - 24 * 3_600_000) as { ts: number; earned: number | null; uptime_ms: number | null }[]) : [];
@@ -47,7 +61,7 @@ export function loadStationStates(db: Database, now: number, idleThresholdMs: nu
     }
     const status = deriveStatus({
       now, lastSampleTs: last?.ts ?? null, earnappActive: !!last?.earnapp_active,
-      dashUptimeMs: fresh ? sn.slice(0, 2).map((r) => r.uptime_ms ?? -1) : [],
+      dashUptimeMs: fresh ? dashEvidence(sn, lastOffline.get(st.id) as { t: number | null } | undefined) : [],
       earnedUnchangedMs: since, idleThresholdMs,
     });
     const o = outage.get(st.id) as { f: number; c: Cause | null } | undefined;

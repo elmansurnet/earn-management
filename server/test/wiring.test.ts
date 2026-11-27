@@ -9,6 +9,7 @@ import { SwitchingProvider, serialize, msUntilNextLocal, StatusTracker, makeRepa
 import type { SessionProvider } from '../src/earnapp/session.js';
 import { RepairController } from '../src/repair/ladder.js';
 import { createServer } from '../src/server.js';
+import { loadStationStates } from '../src/api/stationState.js';
 import { WebSocket } from 'ws';
 import type { AddressInfo } from 'node:net';
 import type { Cmd, CmdResult } from '../src/protocol.js';
@@ -166,6 +167,85 @@ describe('StatusTracker', () => {
     for (let i = 1; i <= 6; i++) t.sample(i, i > 5);
     await t.tracker.evaluate();
     expect(t.tracker.massOutage()).toBe(false);
+  });
+});
+
+describe('final review C1: site-wide outage', () => {
+  function station(n: number) {
+    const t = (() => {
+      const db = openDb(':memory:');
+      const settings = new SettingsService(db, KEY);
+      db.prepare("INSERT INTO settings(key,value) VALUES('earnapp_session_status','valid')").run();
+      return { db, settings };
+    })();
+    let now = 10_000_000_000;
+    const ins = t.db.prepare("INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES (?,?,'h')");
+    for (let i = 1; i <= n; i++) ins.run(`s${i}`, `u${i}`);
+    const sample = (id: number, active = true) => t.db.prepare('INSERT OR REPLACE INTO samples(station_id, ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active, earnapp_since_s) VALUES (?,?,1,1,100,?,?,?,1)')
+      .run(id, now, 'l', `p${id}`, active ? 1 : 0);
+    const snap = (id: number, uptime: number) => t.db.prepare('INSERT OR REPLACE INTO earn_snapshots(uuid, ts, earned, uptime_ms, ips_json) VALUES (?,?,?,?,?)').run(`u${id}`, now, now / 1e9, uptime, '[]');
+    const onDisconnected = vi.fn(async () => 'started' as const);
+    const tracker = new StatusTracker({
+      ...t, alerts: { report: () => {}, sessionExpired: () => {} }, repair: { onDisconnected, onRecovered: () => {} },
+      live: { broadcast: () => {} }, state: { unmapped: 0, repair: new Map() }, now: () => now,
+    });
+    const statusOf = (id: number) => loadStationStates(t.db, now, 90 * 60_000, true).find((s) => s.id === id)!.status;
+    return { ...t, tracker, sample, snap, onDisconnected, statusOf, advance: (ms: number) => { now += ms; }, now: () => now };
+  }
+
+  it('(a) dashboard zeros taken while the station was offline are not evidence for disconnected', async () => {
+    const t = station(1);
+    t.sample(1); t.snap(1, 5000);
+    await t.tracker.evaluate();
+    t.advance(120_000); // no samples: offline
+    await t.tracker.evaluate();
+    expect(t.statusOf(1)).toBe('offline');
+    t.snap(1, 0); t.advance(300_000); t.snap(1, 0); // VPS keeps polling during the outage
+    t.advance(30_000);
+    t.sample(1); // link back
+    await t.tracker.evaluate();
+    expect(t.statusOf(1)).toBe('earning');
+    expect(t.onDisconnected).not.toHaveBeenCalled();
+    t.advance(300_000); t.snap(1, 0); t.sample(1); // one zero after the reconnect: not enough
+    await t.tracker.evaluate();
+    expect(t.statusOf(1)).toBe('earning');
+    t.advance(300_000); t.snap(1, 0); t.sample(1); // second zero after the reconnect: disconnected
+    await t.tracker.evaluate();
+    expect(t.statusOf(1)).toBe('disconnected');
+    expect(t.onDisconnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('(b) the open outage cause is re-diagnosed when buffered agent events arrive', async () => {
+    const t = station(1);
+    t.sample(1); t.snap(1, 5000);
+    await t.tracker.evaluate();
+    const lastTs = t.now();
+    t.advance(120_000);
+    await t.tracker.evaluate();
+    const cause = () => t.db.prepare('SELECT cause, evidence_json e FROM outages WHERE to_ts IS NULL').get() as { cause: string; e: string };
+    expect(cause().cause).toBe('unknown');
+    t.db.prepare("INSERT INTO events(station_id, ts, kind, detail) VALUES (1, ?, 'link_down', '')").run(lastTs + 5000); // replayed after reconnect
+    t.advance(30_000);
+    await t.tracker.evaluate();
+    expect(cause().cause).toBe('link_down');
+    expect(JSON.parse(cause().e)).toEqual([{ ts: lastTs + 5000, kind: 'link_down' }]);
+  });
+
+  it('(c) massOutage: >= 5 stations went offline within 2 minutes, whatever the cause', async () => {
+    const t = station(6);
+    for (let i = 1; i <= 6; i++) t.sample(i);
+    await t.tracker.evaluate();
+    t.advance(90_000);
+    t.sample(6);
+    await t.tracker.evaluate(); // s1..s5 offline, cause unknown
+    expect(t.tracker.massOutage()).toBe(true);
+    t.advance(121_000);
+    t.sample(6);
+    await t.tracker.evaluate();
+    expect(t.tracker.massOutage()).toBe(false);
+    for (let i = 1; i <= 5; i++) t.sample(i, false); // all come back with EarnApp down: offline -> disconnected
+    await t.tracker.evaluate();
+    expect(t.tracker.massOutage()).toBe(true);
   });
 });
 

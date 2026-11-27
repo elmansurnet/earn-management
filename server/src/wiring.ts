@@ -107,7 +107,7 @@ const isBad = (s: Status) => s === 'disconnected' || s === 'offline';
  * offline detection) and fans them out: outage record, Telegram alerts, auto repair, live feed.
  */
 export class StatusTracker {
-  private prev = new Map<string, { status: Status; since: number; cause?: Cause }>();
+  private prev = new Map<string, { status: Status; since: number; cause?: Cause; from?: Status | null }>();
   private now: () => number;
 
   constructor(private d: TrackerDeps) { this.now = d.now ?? Date.now; }
@@ -136,8 +136,11 @@ export class StatusTracker {
         this.log(`status tracking: outage update failed for ${s.name}: ${(e as Error).message}`);
       }
       const before = this.prev.get(s.name);
-      if (before?.status === s.status) continue;
-      this.prev.set(s.name, { status: s.status, since: now, cause });
+      if (before?.status === s.status) {
+        before.cause = cause; // re-diagnosed (agent events replayed after a reconnect)
+        continue;
+      }
+      this.prev.set(s.name, { status: s.status, since: now, cause, from: before?.status ?? null });
       if (!before && !isBad(s.status)) continue; // first sight of a healthy station
       changes.push({ name: s.name, from: before?.status ?? null, to: s.status, cause });
     }
@@ -166,12 +169,17 @@ export class StatusTracker {
     }
   }
 
-  /** >= 5 stations went disconnected/offline with cause link_down/dns_fail within the last 2 minutes. */
+  /**
+   * Site-wide outage: >= 5 stations went bad within the last 2 minutes either with cause
+   * link_down/dns_fail, or by going offline / coming back from offline still bad, whatever
+   * the cause (when the internet is down the agents cannot report why).
+   */
   massOutage(): boolean {
     const t = this.now() - MASS_OUTAGE_WINDOW_MS;
     let n = 0;
     for (const v of this.prev.values()) {
-      if (isBad(v.status) && (v.cause === 'link_down' || v.cause === 'dns_fail') && v.since >= t) n++;
+      if (!isBad(v.status) || v.since < t) continue;
+      if (v.cause === 'link_down' || v.cause === 'dns_fail' || v.status === 'offline' || v.from === 'offline') n++;
     }
     return n >= MASS_OUTAGE_MIN;
   }
