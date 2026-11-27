@@ -22,23 +22,30 @@ export function startLive(o: LiveOptions): () => void {
   let stopped = false;
   let ws: WebSocket | null = null;
   let retry = 1000;
+  let lastTs = -Infinity;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
 
-  const poll = () => { fetchOverview().then((d) => { if (!stopped) o.onOverview(d); }).catch(() => {}); };
+  const emit = (d: Overview) => { if (stopped || d.ts < lastTs) return; lastTs = d.ts; o.onOverview(d); }; // never go back in time
+  const poll = () => { fetchOverview().then(emit).catch(() => {}); };
+  const scheduleReconnect = () => {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connect, retry);
+    retry = Math.min(retry * 2, MAX_BACKOFF_MS);
+  };
   const startPolling = () => { if (!pollTimer) { poll(); pollTimer = setInterval(poll, POLL_MS); } };
   const stopPolling = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined; } };
 
   const connect = () => {
     if (stopped) return;
     let sock: WebSocket;
-    try { sock = createSocket(); } catch { startPolling(); reconnectTimer = setTimeout(connect, retry); return; }
+    try { sock = createSocket(); } catch { startPolling(); scheduleReconnect(); return; }
     ws = sock;
     sock.onopen = () => { retry = 1000; stopPolling(); o.onConnection?.(true); };
     sock.onmessage = (ev) => {
       try {
         const m = JSON.parse(String(ev.data)) as LiveMessage;
-        if (m.type === 'overview') o.onOverview(m.data);
+        if (m.type === 'overview') emit(m.data);
       } catch { /* ignore malformed frame */ }
     };
     sock.onclose = (ev) => {
@@ -46,8 +53,7 @@ export function startLive(o: LiveOptions): () => void {
       o.onConnection?.(false);
       if (ev.code === 4401) { window.dispatchEvent(new Event(LOGOUT_EVENT)); return; }
       startPolling();
-      reconnectTimer = setTimeout(connect, retry);
-      retry = Math.min(retry * 2, MAX_BACKOFF_MS);
+      scheduleReconnect();
     };
     sock.onerror = () => { try { sock.close(); } catch { /* already closed */ } };
   };

@@ -70,7 +70,10 @@ export function StationTable({ stations, selected, toggle, setMany }: PickProps)
       <table>
         <thead>
           <tr>
-            <th><input type="checkbox" aria-label="Pilih semua" checked={allSel} onChange={() => setMany(allSel ? [] : rows.map((r) => r.name))} /></th>
+            <th><input type="checkbox" aria-label="Pilih semua" checked={allSel} onChange={() => {
+              const shown = new Set(rows.map((r) => r.name));
+              setMany(allSel ? [...selected].filter((n) => !shown.has(n)) : [...new Set([...selected, ...shown])]);
+            }} /></th>
             {COLS.map((c) => (
               <th key={c.key} className="sortable" aria-sort={sort?.key === c.key ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'}
                 onClick={() => setSort((s) => (s?.key === c.key ? { key: c.key, dir: s.dir === 1 ? -1 : 1 } : { key: c.key, dir: 1 }))}>

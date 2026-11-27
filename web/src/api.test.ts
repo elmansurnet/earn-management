@@ -1,0 +1,154 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api, ApiError, LOGOUT_EVENT, setCsrf, streamCommands } from './api';
+import type { CommandBody, CommandLine } from './types';
+
+const enc = new TextEncoder();
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+function streamOf(chunks: Uint8Array[], status = 200): Response {
+  let i = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) { if (i < chunks.length) c.enqueue(chunks[i++]!); else c.close(); },
+  });
+  return new Response(body, { status, headers: { 'content-type': 'application/x-ndjson' } });
+}
+const text = (...parts: string[]) => parts.map((p) => enc.encode(p));
+
+let fetchMock: ReturnType<typeof vi.fn>;
+beforeEach(() => {
+  setCsrf(null);
+  fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+});
+afterEach(() => { vi.unstubAllGlobals(); });
+
+const headersOf = (call: number) => (fetchMock.mock.calls[call]![1] as RequestInit).headers as Record<string, string>;
+
+describe('api() csrf and 401 handling', () => {
+  it('sends x-csrf-token on POST/PUT/DELETE but not on GET', async () => {
+    setCsrf('tok');
+    fetchMock.mockImplementation(async () => json({}));
+    await api('GET', '/api/overview');
+    await api('POST', '/api/repair', { targets: ['a'] });
+    await api('PUT', '/api/settings', {});
+    await api('DELETE', '/api/x');
+    expect(headersOf(0)['x-csrf-token']).toBeUndefined();
+    for (const n of [1, 2, 3]) expect(headersOf(n)['x-csrf-token']).toBe('tok');
+    expect(fetchMock.mock.calls.every((c) => c[0] !== '/api/me')).toBe(true);
+  });
+
+  it('lazily fetches the csrf token from /api/me when missing, once', async () => {
+    fetchMock.mockImplementation(async (url: string) => (url === '/api/me' ? json({ csrf: 'fresh' }) : json({})));
+    await api('POST', '/api/repair', { targets: ['a'] });
+    await api('POST', '/api/repair', { targets: ['b'] });
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/me', '/api/repair', '/api/repair']);
+    expect(headersOf(1)['x-csrf-token']).toBe('fresh');
+    expect(headersOf(2)['x-csrf-token']).toBe('fresh');
+  });
+
+  it('401 emits the logout event once, clears csrf and throws ApiError', async () => {
+    setCsrf('tok');
+    const h = vi.fn();
+    window.addEventListener(LOGOUT_EVENT, h);
+    fetchMock.mockImplementation(async () => json({ error: 'unauthorized' }, 401));
+    await expect(api('GET', '/api/overview')).rejects.toMatchObject({ status: 401 });
+    expect(h).toHaveBeenCalledTimes(1);
+    // csrf was cleared: the next mutating call must refetch it
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async (url: string) => (url === '/api/me' ? json({ csrf: 'again' }) : json({})));
+    await api('POST', '/api/repair', { targets: ['a'] });
+    expect(fetchMock.mock.calls[0]![0]).toBe('/api/me');
+    window.removeEventListener(LOGOUT_EVENT, h);
+  });
+
+  it('401 from /api/me also emits logout once', async () => {
+    const h = vi.fn();
+    window.addEventListener(LOGOUT_EVENT, h);
+    fetchMock.mockImplementation(async () => json({}, 401));
+    await expect(api('POST', '/api/repair', {})).rejects.toBeInstanceOf(ApiError);
+    expect(h).toHaveBeenCalledTimes(1);
+    window.removeEventListener(LOGOUT_EVENT, h);
+  });
+
+  it('non-2xx throws ApiError carrying status and server body', async () => {
+    setCsrf('tok');
+    fetchMock.mockImplementation(async () => json({ error: 'csrf' }, 403));
+    await expect(api('POST', '/api/x', {})).rejects.toMatchObject({ status: 403, message: 'csrf', body: { error: 'csrf' } });
+  });
+});
+
+describe('streamCommands', () => {
+  const body: CommandBody = { targets: ['A', 'B'], spec: { kind: 'preset', name: 'status' }, confirm: 2 };
+  const L = (station: string, code = 0): CommandLine => ({ station, result: { exit_code: code, stdout: 'ok', stderr: '', timed_out: false } });
+  const collect = async () => { const out: CommandLine[] = []; for await (const l of streamCommands(body)) out.push(l); return out; };
+  beforeEach(() => setCsrf('tok'));
+
+  it('sends POST with csrf, json body', async () => {
+    fetchMock.mockResolvedValue(streamOf(text(JSON.stringify(L('A')) + '\n')));
+    await collect();
+    const init = fetchMock.mock.calls[0]![1] as RequestInit;
+    expect(fetchMock.mock.calls[0]![0]).toBe('/api/commands');
+    expect(init.method).toBe('POST');
+    expect(headersOf(0)['x-csrf-token']).toBe('tok');
+    expect(JSON.parse(init.body as string)).toEqual(body);
+  });
+
+  it('joins a line split across two chunks', async () => {
+    const s = JSON.stringify(L('A')) + '\n';
+    fetchMock.mockResolvedValue(streamOf(text(s.slice(0, 20), s.slice(20))));
+    expect(await collect()).toEqual([L('A')]);
+  });
+
+  it('parses several lines in one chunk', async () => {
+    fetchMock.mockResolvedValue(streamOf(text(JSON.stringify(L('A')) + '\n' + JSON.stringify(L('B', 1)) + '\n')));
+    expect(await collect()).toEqual([L('A'), L('B', 1)]);
+  });
+
+  it('parses a trailing line without newline', async () => {
+    fetchMock.mockResolvedValue(streamOf(text(JSON.stringify(L('A')) + '\n' + JSON.stringify(L('B')))));
+    expect(await collect()).toEqual([L('A'), L('B')]);
+  });
+
+  it('skips empty lines and accepts CRLF endings', async () => {
+    fetchMock.mockResolvedValue(streamOf(text('\n', JSON.stringify(L('A')) + '\r\n\r\n', JSON.stringify(L('B')) + '\r\n')));
+    expect(await collect()).toEqual([L('A'), L('B')]);
+  });
+
+  it('decodes a multi-byte character split across chunks', async () => {
+    const line: CommandLine = { station: 'A', result: { exit_code: 0, stdout: 'café ✓ 日本', stderr: '', timed_out: false } };
+    const bytes = enc.encode(JSON.stringify(line) + '\n');
+    const at = bytes.indexOf(0xe2) + 1; // inside the 3-byte check mark
+    fetchMock.mockResolvedValue(streamOf([bytes.slice(0, at), bytes.slice(at)]));
+    expect(await collect()).toEqual([line]);
+  });
+
+  it('turns an invalid or truncated line into a per-line error and keeps going', async () => {
+    fetchMock.mockResolvedValue(streamOf(text(JSON.stringify(L('A')) + '\n', '{"station":"B","res\n', JSON.stringify(L('C')) + '\n', '{"station":"D"')));
+    const out = await collect();
+    expect(out.map((l) => l.station)).toEqual(['A', '?', 'C', '?']);
+    expect(out[1]!.result).toEqual({ error: 'respons tidak valid' });
+    expect(out[3]!.result).toEqual({ error: 'respons tidak valid' });
+  });
+
+  it('a non-object JSON line is also reported as invalid', async () => {
+    fetchMock.mockResolvedValue(streamOf(text('42\n', 'null\n', JSON.stringify(L('A')) + '\n')));
+    const out = await collect();
+    expect(out.map((l) => l.station)).toEqual(['?', '?', 'A']);
+  });
+
+  it('409 throws ApiError carrying status and the server body', async () => {
+    fetchMock.mockResolvedValue(json({ error: 'confirmation mismatch', expected: 2 }, 409));
+    const err = await collect().catch((e) => e as ApiError);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 409, body: { error: 'confirmation mismatch', expected: 2 } });
+  });
+
+  it('401 on the stream request emits logout', async () => {
+    const h = vi.fn();
+    window.addEventListener(LOGOUT_EVENT, h);
+    fetchMock.mockResolvedValue(json({}, 401));
+    await expect(collect()).rejects.toMatchObject({ status: 401 });
+    expect(h).toHaveBeenCalledTimes(1);
+    window.removeEventListener(LOGOUT_EVENT, h);
+  });
+});

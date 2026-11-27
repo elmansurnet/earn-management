@@ -30,6 +30,16 @@ export function Overview() {
   const [results, setResults] = useState<CommandLine[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Drop selected names that no longer exist, so they can never be sent as targets.
+  const known = overview?.stations;
+  const { selected, setMany } = sel;
+  useEffect(() => {
+    if (!known) return;
+    const names = new Set(known.map((s) => s.name));
+    const kept = [...selected].filter((n) => names.has(n));
+    if (kept.length !== selected.size) setMany(kept);
+  }, [known, selected, setMany]);
+
   useEffect(() => { getPresets().then(setPresets).catch(() => {}); }, []);
 
   const run = async (names: string[], action: BulkAction) => {
@@ -43,7 +53,7 @@ export function Overview() {
         targets: names, spec: { kind: 'preset', name: action.name }, ...(names.length > 1 ? { confirm: names.length } : {}),
       })) setResults((r) => [...r, line]);
     } catch (e) {
-      setNotice(e instanceof ApiError ? e.message : 'Gagal menjalankan perintah');
+      setNotice(e instanceof ApiError ? (e.status === 409 ? 'Konfirmasi tidak cocok dengan jumlah STB; perintah tidak dijalankan' : e.message) : 'Gagal menjalankan perintah');
     }
   };
 

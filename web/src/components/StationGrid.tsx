@@ -11,6 +11,9 @@ export interface PickProps {
   setMany: (names: string[]) => void;
 }
 
+const STATUS_A11Y: Record<Status, string> = { earning: 'earning', idle: 'idle', disconnected: 'putus EarnApp', offline: 'offline' };
+const tileText = (s: StationRow): string => `${s.name}, ${STATUS_A11Y[s.status]}${s.sharedIp ? ', IP kembar' : ''}`;
+
 export function StationGrid({ stations, selected, toggle, setMany }: PickProps) {
   const sorted = [...stations].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   const [hover, setHover] = useState<string | null>(null);
@@ -48,7 +51,7 @@ export function StationGrid({ stations, selected, toggle, setMany }: PickProps) 
       </h3>
       <div className="grid" onMouseLeave={() => setHover(null)}>
         {sorted.map((s, i) => (
-          <div key={s.name} role="button" tabIndex={0} aria-label={s.name} aria-pressed={selected.has(s.name)}
+          <div key={s.name} role="button" tabIndex={0} aria-label={tileText(s)} title={tileText(s)} aria-pressed={selected.has(s.name)}
             className={`t ${CLS[s.status]}${selected.has(s.name) ? ' sel' : ''}`}
             data-testid={`tile-${s.name}`} data-status={s.status} data-dup={String(s.sharedIp)} data-selected={String(selected.has(s.name))}
             onMouseDown={() => down(i)} onMouseEnter={() => enter(i, s.name)} onClick={() => click(s.name)}

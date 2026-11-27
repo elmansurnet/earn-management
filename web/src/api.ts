@@ -73,9 +73,18 @@ export async function* streamCommands(body: CommandBody): AsyncGenerator<Command
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
-      if (line) yield JSON.parse(line) as CommandLine;
+      if (line) yield parseLine(line);
     }
     if (done) break;
   }
-  if (buf.trim()) yield JSON.parse(buf) as CommandLine;
+  if (buf.trim()) yield parseLine(buf.trim());
+}
+
+/** One bad line must not abort the stream: report it as a per-line error and carry on. */
+function parseLine(line: string): CommandLine {
+  try {
+    const v = JSON.parse(line) as CommandLine | null;
+    if (v && typeof v === 'object' && typeof v.station === 'string' && v.result && typeof v.result === 'object') return v;
+  } catch { /* fall through */ }
+  return { station: '?', result: { error: 'respons tidak valid' } };
 }

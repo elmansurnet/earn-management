@@ -1,0 +1,170 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CommandBody, CommandLine, Overview as Ov, StationRow } from '../types';
+
+const h = vi.hoisted(() => ({
+  state: { overview: null as unknown, live: true },
+  listeners: new Set<() => void>(),
+  streamCommands: vi.fn(),
+  repair: vi.fn(),
+  getPresets: vi.fn(),
+}));
+
+vi.mock('../store', async () => {
+  const React = await import('react');
+  return {
+    useOverview: () => {
+      const [, force] = React.useReducer((x: number) => x + 1, 0);
+      React.useEffect(() => { h.listeners.add(force); return () => { h.listeners.delete(force); }; }, []);
+      return h.state;
+    },
+  };
+});
+vi.mock('../api', () => {
+  class ApiError extends Error {
+    constructor(public status: number, message: string, public body?: unknown) { super(message); }
+  }
+  return { ApiError, streamCommands: h.streamCommands, repair: h.repair, getPresets: h.getPresets };
+});
+
+import { Overview } from './Overview';
+
+const st = (i: number, extra: Partial<StationRow> = {}): StationRow => ({
+  name: `STBMANS-${String(i).padStart(3, '0')}`, status: 'earning', cpuPct: 5, tempC: 40, uptimeS: 100, earnappUptimeMs: 1000,
+  localIp: `192.168.1.${i}`, publicIp: `1.1.1.${i}`, earned24h: 0, sharedIp: false, autoRepair: true, ...extra,
+});
+const overview = (stations: StationRow[], attention: Ov['attention'] = []): Ov => ({
+  ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0 },
+  stations, unmapped: 0, attention, ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null },
+});
+const setOverview = (o: Ov) => act(() => { h.state.overview = o; h.listeners.forEach((f) => f()); });
+
+const mount = () => act(async () => { render(<Overview />); }); // flushes the presets fetch
+const tile = (i: number) => screen.getByTestId(`tile-STBMANS-${String(i).padStart(3, '0')}`);
+const selectTiles = (...ns: number[]) => ns.forEach((n) => fireEvent.click(tile(n)));
+
+async function* lines(names: string[]): AsyncGenerator<CommandLine> {
+  for (const station of names) yield { station, result: { exit_code: 0, stdout: 'ok', stderr: '', timed_out: false } };
+}
+
+beforeEach(() => {
+  h.listeners.clear();
+  h.streamCommands.mockReset().mockImplementation((b: CommandBody) => lines(b.targets));
+  h.repair.mockReset().mockResolvedValue({ started: [] });
+  h.getPresets.mockReset().mockResolvedValue({ restart_earnapp: 'Restart EarnApp', reboot: 'Reboot perangkat', status: 'Cek status' });
+  h.state.overview = overview([st(1), st(2), st(3), st(4)]);
+  h.state.live = true;
+});
+
+describe('Overview destructive actions', () => {
+  it('with several targets Restart opens ConfirmBulk and sends nothing before confirmation', async () => {
+    await mount();
+    selectTiles(1, 2);
+    fireEvent.click(screen.getByRole('button', { name: 'Restart EarnApp' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(h.streamCommands).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Jumlah STB' }), { target: { value: '3' } });
+    expect(screen.getByRole('button', { name: 'Konfirmasi' })).toBeDisabled();
+    expect(h.streamCommands).not.toHaveBeenCalled();
+  });
+
+  it('typing the exact count sends confirm=count with the right targets and shows per-STB results', async () => {
+    await mount();
+    selectTiles(1, 3, 4);
+    fireEvent.click(screen.getByRole('button', { name: 'Reboot' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Jumlah STB' }), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Konfirmasi' }));
+    await waitFor(() => expect(h.streamCommands).toHaveBeenCalledTimes(1));
+    expect(h.streamCommands).toHaveBeenCalledWith({
+      targets: ['STBMANS-001', 'STBMANS-003', 'STBMANS-004'], spec: { kind: 'preset', name: 'reboot' }, confirm: 3,
+    });
+    await waitFor(() => expect(screen.getByText(/STBMANS-004: exit 0/)).toBeInTheDocument());
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('cancel sends nothing', async () => {
+    await mount();
+    selectTiles(1, 2);
+    fireEvent.click(screen.getByRole('button', { name: 'Reboot' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Batal' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(h.streamCommands).not.toHaveBeenCalled();
+  });
+
+  it('targets are snapshotted when the modal opens', async () => {
+    await mount();
+    selectTiles(1, 2);
+    fireEvent.click(screen.getByRole('button', { name: 'Reboot' }));
+    // selection changes behind the modal
+    fireEvent.click(tile(3));
+    fireEvent.click(tile(4));
+    expect(screen.getByRole('dialog')).toHaveTextContent('2 STB');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Jumlah STB' }), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Konfirmasi' }));
+    await waitFor(() => expect(h.streamCommands).toHaveBeenCalled());
+    expect(h.streamCommands).toHaveBeenCalledWith(expect.objectContaining({ targets: ['STBMANS-001', 'STBMANS-002'], confirm: 2 }));
+  });
+
+  it('a mid-stream error keeps the results received so far and shows the message', async () => {
+    h.streamCommands.mockImplementation(async function* () {
+      yield { station: 'STBMANS-001', result: { exit_code: 0, stdout: '', stderr: '', timed_out: false } };
+      throw new Error('boom');
+    });
+    await mount();
+    selectTiles(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Restart EarnApp' }));
+    await waitFor(() => expect(screen.getByText(/STBMANS-001: exit 0/)).toBeInTheDocument());
+    expect(screen.getByText('Gagal menjalankan perintah')).toBeInTheDocument();
+  });
+
+  it('a 409 shows the confirmation-mismatch message', async () => {
+    const { ApiError } = await import('../api');
+    h.streamCommands.mockImplementation(async function* () { throw new ApiError(409, 'confirmation mismatch', { expected: 2 }); });
+    await mount();
+    selectTiles(1, 2);
+    fireEvent.click(screen.getByRole('button', { name: 'Reboot' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Jumlah STB' }), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Konfirmasi' }));
+    await waitFor(() => expect(screen.getByText(/konfirmasi tidak cocok/i)).toBeInTheDocument());
+  });
+
+  it('a single target runs without the modal and without confirm', async () => {
+    await mount();
+    selectTiles(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Restart EarnApp' }));
+    await waitFor(() => expect(h.streamCommands).toHaveBeenCalledTimes(1));
+    expect(h.streamCommands).toHaveBeenCalledWith({ targets: ['STBMANS-002'], spec: { kind: 'preset', name: 'restart_earnapp' } });
+  });
+
+  it('"Perbaiki sekarang" repairs exactly that station', async () => {
+    h.state.overview = overview([st(1), st(2, { status: 'disconnected' }), st(3, { status: 'disconnected' })], [
+      { name: 'STBMANS-002', status: 'disconnected', since: 1, durationMs: 1000, repair: { auto: true } },
+      { name: 'STBMANS-003', status: 'disconnected', since: 1, durationMs: 1000, repair: { auto: true } },
+    ]);
+    await mount();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Perbaiki sekarang' })[1]!);
+    await waitFor(() => expect(h.repair).toHaveBeenCalledTimes(1));
+    expect(h.repair).toHaveBeenCalledWith(['STBMANS-003']);
+  });
+});
+
+describe('Overview selection hygiene', () => {
+  it('prunes selected stations that vanish from the overview', async () => {
+    await mount();
+    selectTiles(1, 2, 3);
+    expect(screen.getByText('3 STB dipilih')).toBeInTheDocument();
+    await setOverview(overview([st(1), st(4)]));
+    expect(screen.getByText('1 STB dipilih')).toBeInTheDocument();
+    // and the pruned name is never sent
+    fireEvent.click(screen.getByRole('button', { name: 'Restart EarnApp' }));
+    await waitFor(() => expect(h.streamCommands).toHaveBeenCalled());
+    expect(h.streamCommands).toHaveBeenCalledWith(expect.objectContaining({ targets: ['STBMANS-001'] }));
+  });
+
+  it('removing every selected station hides the selection bar', async () => {
+    await mount();
+    selectTiles(2);
+    await setOverview(overview([st(1)]));
+    expect(screen.queryByTestId('selection-bar')).toBeNull();
+  });
+});

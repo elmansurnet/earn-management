@@ -262,3 +262,32 @@ describe('IpCards', () => {
     expect(screen.getByText(name(21))).toBeInTheDocument();
   });
 });
+
+describe('select-all with a filter', () => {
+  it('checking selects only filtered rows; unchecking removes only filtered rows, keeping hidden selections', () => {
+    render(<Harness />);
+    fireEvent.click(tile(1)); // hidden by the filter below
+    fireEvent.click(screen.getByRole('button', { name: /^Idle/ }));
+    const all = screen.getByLabelText('Pilih semua');
+    fireEvent.click(all);
+    expect(screen.getByText('2 STB dipilih')).toBeInTheDocument();
+    expect(all).toBeChecked();
+    fireEvent.click(all);
+    expect(screen.getByText('1 STB dipilih')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Semua/ }));
+    expect(screen.getByTestId('row-STBMANS-001')).toHaveAttribute('data-selected', 'true');
+    expect(screen.getByTestId('row-STBMANS-012')).toHaveAttribute('data-selected', 'false');
+  });
+});
+
+describe('tile accessibility', () => {
+  it('aria-label and title carry the status text, not only colour', () => {
+    render(<Harness />);
+    expect(tile(7)).toHaveAttribute('aria-label', 'STBMANS-007, putus EarnApp');
+    expect(tile(7)).toHaveAttribute('title', 'STBMANS-007, putus EarnApp');
+    expect(tile(3)).toHaveAttribute('aria-label', 'STBMANS-003, offline');
+    expect(tile(12)).toHaveAttribute('aria-label', 'STBMANS-012, idle');
+    expect(tile(1)).toHaveAttribute('aria-label', 'STBMANS-001, earning');
+    expect(tile(20)).toHaveAttribute('aria-label', 'STBMANS-020, earning, IP kembar');
+  });
+});
