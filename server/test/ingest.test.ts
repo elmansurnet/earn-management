@@ -91,21 +91,69 @@ describe('ingest', () => {
     expect(await c).toBe(4401);
   });
 
-  it('stores sample and event, clamping ts', async () => {
+  const smp = (ts: number, extra: object = {}) => JSON.stringify({ t: 'sample', ts, cpu_pct: 5, temp_c: 40, uptime_s: 10, local_ip: '10.0.0.2', public_ip: '1.2.3.4', earnapp_active: true, earnapp_since_s: 7, ...extra });
+  const evt = (ts: number) => JSON.stringify({ t: 'event', ts, kind: 'dns_fail', detail: 'x' });
+
+  it('stores sample and event with agent ts when in range (backfill)', async () => {
     const ws = await connect();
     ws.send(hello('good', 'u'));
     await wait(100);
     const t0 = Date.now();
-    ws.send(JSON.stringify({ t: 'sample', ts: t0 - 3_600_000, cpu_pct: 5, temp_c: 40, uptime_s: 10, local_ip: '10.0.0.2', public_ip: '1.2.3.4', earnapp_active: true, earnapp_since_s: 7 }));
-    ws.send(JSON.stringify({ t: 'event', ts: t0, kind: 'dns_fail', detail: 'x' }));
+    ws.send(smp(t0 - 3_600_000));
+    ws.send(evt(t0 - 3_600_000));
     await wait(150);
     const s = db.prepare('SELECT * FROM samples').all() as any[];
     expect(s).toHaveLength(1);
     expect(s[0].earnapp_active).toBe(1);
-    expect(s[0].ts).toBeGreaterThanOrEqual(t0 - 5 * 60000 - 1000);
+    expect(s[0].ts).toBe(t0 - 3_600_000);
     const e = db.prepare('SELECT * FROM events').all() as any[];
     expect(e).toHaveLength(1);
     expect(e[0].kind).toBe('dns_fail');
+    expect(e[0].ts).toBe(t0 - 3_600_000);
+  });
+
+  it('falls back to receive time for ts older than 7 days or >5 min in future', async () => {
+    const ws = await connect();
+    ws.send(hello('good', 'u'));
+    await wait(100);
+    const t0 = Date.now();
+    ws.send(smp(t0 - 8 * 24 * 3600_000));
+    await wait(20); // distinct receive times, else fallback rows share a PK
+    ws.send(smp(t0 + 6 * 60_000, { cpu_pct: 9 }));
+    ws.send(evt(t0 - 8 * 24 * 3600_000));
+    ws.send(evt(t0 + 6 * 60_000));
+    await wait(200);
+    const t1 = Date.now();
+    const rows = [...(db.prepare('SELECT ts FROM samples').all() as any[]), ...(db.prepare('SELECT ts FROM events').all() as any[])];
+    expect(rows).toHaveLength(4);
+    for (const r of rows) {
+      expect(r.ts).toBeGreaterThanOrEqual(t0);
+      expect(r.ts).toBeLessThanOrEqual(t1);
+    }
+  });
+
+  it('a burst of buffered samples keeps one row per own ts', async () => {
+    const ws = await connect();
+    ws.send(hello('good', 'u'));
+    await wait(100);
+    const t0 = Date.now();
+    const tss = [1, 2, 3, 4, 5].map((i) => t0 - i * 60_000);
+    tss.forEach((t) => ws.send(smp(t)));
+    await wait(200);
+    const got = (db.prepare('SELECT ts FROM samples ORDER BY ts').all() as any[]).map((r) => r.ts);
+    expect(got).toEqual([...tss].sort((a, b) => a - b));
+  });
+
+  it('a DB failure in the message handler terminates the socket without crashing', async () => {
+    const ws = await connect();
+    ws.send(hello('good', 'u'));
+    await wait(100);
+    db.exec('DROP TABLE samples');
+    const c = closed(ws);
+    ws.send(smp(Date.now()));
+    await c;
+    const ws2 = await connect();
+    expect(ws2.readyState).toBe(WebSocket.OPEN);
   });
 
   it('messages before hello are ignored/closed without rows', async () => {
@@ -114,5 +162,17 @@ describe('ingest', () => {
     ws.send(JSON.stringify({ t: 'event', ts: Date.now(), kind: 'dns_fail', detail: 'x' }));
     expect(await c).toBe(4401);
     expect((db.prepare('SELECT COUNT(*) n FROM events').get() as any).n).toBe(0);
+  });
+
+  it('closes an unauthenticated socket after the hello timeout', async () => {
+    const srv = http.createServer();
+    attachIngest(srv, db, new Bus(), { helloTimeoutMs: 100 });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const ws = new WebSocket(`ws://127.0.0.1:${(srv.address() as AddressInfo).port}/agent`);
+    sockets.push(ws);
+    const code = await new Promise<number>((r) => ws.on('close', (c) => r(c)));
+    expect(code).toBe(4401);
+    srv.closeAllConnections();
+    await new Promise<void>((r) => srv.close(() => r()));
   });
 });
