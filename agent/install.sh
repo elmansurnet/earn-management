@@ -2,7 +2,7 @@
 # Installs the EarnApp Management agent on an STB (arm64, systemd).
 set -euo pipefail
 
-SERVER="" TOKEN="" STATION="" BINARY="" DRY=0
+SERVER="" TOKEN="" TOKEN_FILE="" STATION="" BINARY="" DRY=0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE=/etc/earnapp-agent.env
 BIN_DEST=/usr/local/bin/earnapp-agent
@@ -14,7 +14,8 @@ Usage: install.sh --server <ws[s]://host:port/agent> --token <enroll-token> --st
 
 Required:
   --server URL     agent WebSocket URL, must start with ws:// or wss://
-  --token TOKEN    enroll token (Settings page of the dashboard)
+  --token TOKEN    enroll token (Settings page); visible in ps/shell history, prefer --token-file
+  --token-file F   read the token from the first line of file F (must not be group/world readable)
   --station NAME   station name, [A-Za-z0-9._-], 1-64 chars
 
 Options:
@@ -30,6 +31,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --server) [ $# -ge 2 ] || die "--server needs a value"; SERVER="$2"; shift 2 ;;
     --token) [ $# -ge 2 ] || die "--token needs a value"; TOKEN="$2"; shift 2 ;;
+    --token-file) [ $# -ge 2 ] || die "--token-file needs a value"; TOKEN_FILE="$2"; shift 2 ;;
     --station) [ $# -ge 2 ] || die "--station needs a value"; STATION="$2"; shift 2 ;;
     --binary) [ $# -ge 2 ] || die "--binary needs a value"; BINARY="$2"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
@@ -38,9 +40,21 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ -n "$TOKEN_FILE" ]; then
+  [ -z "$TOKEN" ] || die "use either --token or --token-file, not both"
+  [ -f "$TOKEN_FILE" ] || die "token file not found: $TOKEN_FILE"
+  perm="$(stat -c '%a' "$TOKEN_FILE" 2>/dev/null || echo 777)"
+  perm="${perm: -3}"
+  if [ $(( 8#$perm & 8#044 )) -ne 0 ]; then
+    die "token file $TOKEN_FILE is group/world readable (mode $perm); run: chmod 600 $TOKEN_FILE"
+  fi
+  IFS= read -r TOKEN < "$TOKEN_FILE" || true
+  TOKEN="${TOKEN//[[:space:]]/}"
+fi
+
 missing=""
 [ -n "$SERVER" ] || missing="$missing --server"
-[ -n "$TOKEN" ] || missing="$missing --token"
+[ -n "$TOKEN" ] || missing="$missing --token(or --token-file)"
 [ -n "$STATION" ] || missing="$missing --station"
 if [ -n "$missing" ]; then usage >&2; die "missing required option(s):$missing"; fi
 

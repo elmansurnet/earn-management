@@ -34,7 +34,7 @@ if [ -n "$PORTS" ]; then
   if [ -z "$BAD" ]; then pass "compose: every published port is 127.0.0.1/TAILSCALE_IP prefixed (none bare)"; else fail "compose: bare published port: $BAD"; fi
   CDP=$(echo "$PORTS" | grep -E '(^|:)9222(:|$)' || true)
   if [ -n "$CDP" ] && ! echo "$CDP" | grep -Ev '^127\.0\.0\.1:9222:' | grep -q .; then pass "compose: CDP 9222 published only as 127.0.0.1:9222"; else fail "compose: CDP 9222 must be exactly 127.0.0.1:9222:<port>"; fi
-  echo "$PORTS" | grep -Eq '^\$\{TAILSCALE_IP[^}]*\}:3000:3000$' && pass "compose: noVNC 3000 bound via \${TAILSCALE_IP}" || fail "compose: noVNC 3000 bound via \${TAILSCALE_IP}"
+  if echo "$PORTS" | grep -Eq '^\$\{TAILSCALE_IP:\?[^}]+\}:6080:3000$'; then pass 'compose: noVNC host port 6080 bound via guarded ${TAILSCALE_IP:?}'; else fail 'compose: noVNC host port 6080 bound via guarded ${TAILSCALE_IP:?}'; fi
 else
   fail "compose: no published ports found"
 fi
@@ -144,6 +144,48 @@ WRAP
 else
   skip "nginx -t (nginx not installed or snippet missing)"
 fi
+
+# ---- round 1 additions ----
+check "compose: noVNC password required (NOVNC_PASSWORD :? guard)" has $C 'PASSWORD:[[:space:]]*"\$\{NOVNC_PASSWORD:\?[^}]+\}"'
+check "compose: CUSTOM_USER set" has $C 'CUSTOM_USER:'
+check "compose: no literal PASSWORD default" bash -c "! grep -E '^[[:space:]]*PASSWORD:' $C | grep -v 'NOVNC_PASSWORD:?'"
+check ".env.example documents NOVNC_PASSWORD placeholder" has deploy/.env.example '^NOVNC_PASSWORD='
+R=deploy/README.md
+check "README: Cloudflare IP ranges (ips-v4 and ips-v6)" bash -c "grep -q 'cloudflare.com/ips-v4' $R && grep -q 'cloudflare.com/ips-v6' $R && grep -q 'ufw allow from' $R"
+check "README: no bare ufw allow 80/443" bash -c "! grep -Eq 'ufw allow (80|443|[0-9]+/tcp[^ ]*80)' $R"
+check "README: Authenticated Origin Pulls directives" bash -c "grep -q 'ssl_client_certificate' $R && grep -q 'ssl_verify_client on' $R"
+check "README/env example never sets HOST=0.0.0.0" bash -c "! grep -q 'HOST=0\.0\.0\.0' $R deploy/.env.example"
+check "README: HOST=<TAILSCALE_IP>" has $R 'HOST=<TAILSCALE_IP>'
+check "README: no ufw allow 3000 outside tailscale0" bash -c "! grep -E 'ufw allow' $R | grep -E '(3000|6080)' | grep -v 'in on tailscale0'"
+check "README: no blanket allow in on tailscale0" bash -c "! grep -E 'allow in on tailscale0[[:space:]]*(#.*)?\$' $R"
+check "README: tailscale0 port rules 3000 and 6080" bash -c "grep -q 'allow in on tailscale0 to any port 3000 proto tcp' $R && grep -q 'allow in on tailscale0 to any port 6080 proto tcp' $R"
+check "README: --token-file recommended" has $R '\-\-token-file'
+check "README: noVNC on :6080 (no :3000 noVNC)" bash -c "grep -q ':6080' $R && ! grep -q 'noVNC.*:3000' $R"
+check "README: sqlite3 install" has $R 'apt install[^`]* sqlite3'
+check "nginx: exact location = /live and = /agent" bash -c "grep -q 'location = /live' $N && grep -q 'location = /agent' $N"
+check "nginx: no stray 127.0.0.1:3000 proxy_pass" bash -c "! grep -E 'proxy_pass[[:space:]]+http://127\.0\.0\.1' $N"
+for d in ProtectSystem=strict PrivateDevices=true ProtectKernelTunables=true ProtectKernelModules=true 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' LockPersonality=true; do
+  check "server unit: $d" has $S "^$d[[:space:]]*\$"
+done
+# --token-file
+TD=$(mktemp -d); printf 'FileTok3nValue\n' > "$TD/tok"; chmod 600 "$TD/tok"
+if [ "$(stat -c %a "$TD/tok")" = 600 ]; then
+OUT=$(bash $I --dry-run --server ws://100.64.0.1:3000/agent --token-file "$TD/tok" --station stb-02 2>&1); RC=$?
+if [ $RC -eq 0 ] && echo "$OUT" | grep -Eq '^TOKEN=\*\*\*$' && ! echo "$OUT" | grep -q FileTok3nValue; then pass "install.sh: --token-file works, token masked"; else fail "install.sh: --token-file works, token masked (rc=$RC)"; fi
+chmod 644 "$TD/tok"
+OUT=$(bash $I --dry-run --server ws://100.64.0.1:3000/agent --token-file "$TD/tok" --station stb-02 2>&1); RC=$?
+if [ $RC -ne 0 ] && echo "$OUT" | grep -qi 'readable'; then pass "install.sh: rejects world-readable token file"; else fail "install.sh: rejects world-readable token file"; fi
+else
+  skip "install.sh --token-file mode tests (filesystem does not honour chmod)"
+fi
+OUT=$(bash $I --dry-run --server ws://100.64.0.1:3000/agent --token-file "$TD/nope" --station stb-02 2>&1); RC=$?
+if [ $RC -ne 0 ]; then pass "install.sh: missing token file fails"; else fail "install.sh: missing token file fails"; fi
+OUT=$(bash $I --dry-run --server ws://100.64.0.1:3000/agent --token A --token-file "$TD/tok" --station stb-02 2>&1); RC=$?
+if [ $RC -ne 0 ]; then pass "install.sh: --token and --token-file together rejected"; else fail "install.sh: --token and --token-file together rejected"; fi
+rm -rf "$TD"
+check "install.sh --help shows --token-file" bash -c "bash $I --help | grep -q -- --token-file"
+check "install.sh: token-file mode check" has $I 'stat -c .%a. "\$TOKEN_FILE"'
+check "install.sh: token-file first-line read" has $I 'read -r TOKEN < "\$TOKEN_FILE"'
 
 # ---- docs / env / helper ----
 check "README: swap, tailscale, TRUST_PROXY_HOPS, sqlite3 .backup" bash -c "grep -qi swap deploy/README.md && grep -qi tailscale deploy/README.md && grep -q TRUST_PROXY_HOPS deploy/README.md && grep -q '\.backup' deploy/README.md"

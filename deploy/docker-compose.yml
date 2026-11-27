@@ -9,7 +9,7 @@
 #  - CDP is published to the host ONLY as 127.0.0.1:9222 (never 0.0.0.0 / public IP),
 #    so only processes on the VPS (the server) can reach it.
 #    Settings page -> cdp_url = http://127.0.0.1:9222
-#  - noVNC/web UI (port 3000) is published only on the Tailscale IP: TAILSCALE_IP=100.x.y.z in deploy/.env
+#  - noVNC/web UI (container 3000) is published only on the Tailscale IP, host port 6080 (3000 is the dashboard server), with basic auth (NOVNC_PASSWORD): TAILSCALE_IP=100.x.y.z in deploy/.env
 services:
   chrome:
     image: lscr.io/linuxserver/chromium:latest
@@ -23,11 +23,13 @@ services:
       PUID: "1000"
       PGID: "1000"
       TZ: "Asia/Jakarta"
+      CUSTOM_USER: "${NOVNC_USER:-owner}"
+      PASSWORD: "${NOVNC_PASSWORD:?set-NOVNC_PASSWORD-in-deploy-dotenv}"
       CHROME_CLI: "--remote-debugging-port=9222"
     volumes:
       - chrome-profile:/config
     ports:
-      - "${TAILSCALE_IP:?set-TAILSCALE_IP-in-deploy-dotenv}:3000:3000"
+      - "${TAILSCALE_IP:?set-TAILSCALE_IP-in-deploy-dotenv}:6080:3000"
       - "127.0.0.1:9222:9223"
 
   # Forwards container 0.0.0.0:9223 -> Chromium's loopback-only 127.0.0.1:9222 (shares chrome's netns).

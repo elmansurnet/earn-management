@@ -1,6 +1,6 @@
 # Deploy EarnApp Management (VPS 4 GB, aaPanel, Cloudflare, Tailscale)
 
-Arsitektur: server Node jalan di host sebagai service systemd; hanya Chrome (sesi login EarnApp/Google) yang jalan di Docker. aaPanel nginx mem-proxy domain publik (di belakang Cloudflare Access) ke server di `127.0.0.1:3000`. STB (agent) terhubung lewat Tailscale, bukan lewat Cloudflare.
+Arsitektur: server Node jalan di host sebagai service systemd; hanya Chrome (sesi login EarnApp/Google) yang jalan di Docker. aaPanel nginx mem-proxy domain publik (di belakang Cloudflare Access) ke server di `<TAILSCALE_IP>:3000`. STB (agent) terhubung lewat Tailscale, bukan lewat Cloudflare.
 
 ## 1. Swap 2 GB
 ```bash
@@ -36,7 +36,7 @@ Isi (tanpa tanda kutip):
 ADMIN_PASSWORD_HASH=scrypt$16384$8$1$...
 TOTP_SECRET=XXXXXXXXXXXXXXXX
 APP_SECRET=<hex 64 karakter>
-HOST=0.0.0.0
+HOST=<TAILSCALE_IP>
 PORT=3000
 DB_PATH=/var/lib/earnapp-mgmt/earnapp.db
 WEB_DIST=/opt/earnapp-management/web/dist
@@ -46,7 +46,7 @@ TRUST_PROXY_HOPS=2
 # opsional, CIDR IPv4 dikecualikan dari batas global gagal-login:
 # LOGIN_ALLOWLIST_CIDRS=203.0.113.0/24
 ```
-`HOST=0.0.0.0` dibutuhkan agar agent bisa menjangkau `/agent` lewat IP Tailscale; **blok port 3000 dari internet** (lihat firewall di bagian 9). nginx tetap memakai `127.0.0.1:3000`.
+Server di-bind **hanya** ke IP Tailscale (`HOST=<TAILSCALE_IP>`, ganti dengan hasil `tailscale ip -4`; jangan 0.0.0.0 dan bukan IP publik). Agent STB terhubung langsung ke `ws://<TAILSCALE_IP>:3000/agent`; nginx aaPanel mem-proxy dashboard ke `http://<TAILSCALE_IP>:3000` (lokasi `/agent` di nginx opsional). Tailscale harus sudah aktif (bagian 5) sebelum service start.
 
 ### TRUST_PROXY_HOPS (penting)
 Server mengambil IP klien dari `X-Forwarded-For` sebanyak N hop proxy tepercaya; pembatas login (rate limit gagal-login per IP) bergantung pada nilai ini.
@@ -66,10 +66,10 @@ journalctl -u earnapp-mgmt -f
 ```bash
 curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up
 tailscale ip -4          # catat IP 100.x.y.z VPS
-cd /opt/earnapp-management/deploy && cp .env.example .env && nano .env   # isi TAILSCALE_IP
+cd /opt/earnapp-management/deploy && cp .env.example .env && nano .env   # isi TAILSCALE_IP dan NOVNC_PASSWORD (acak panjang)
 docker compose up -d
 ```
-- noVNC Chrome: `http://<TAILSCALE_IP>:3000` (hanya terjangkau dari tailnet).
+- noVNC Chrome: `http://<TAILSCALE_IP>:6080` (hanya tailnet; login basic auth `NOVNC_USER`/`NOVNC_PASSWORD` dari `deploy/.env`, isi dengan nilai acak panjang, mis. `openssl rand -base64 24`).
 - CDP hanya di `127.0.0.1:9222` host (tidak pernah dipublikasi ke luar). Di Settings isi `cdp_url` = `http://127.0.0.1:9222`, `session_provider` = `chrome-cdp`.
 - Chrome butuh internet keluar, jadi memakai bridge default (bukan jaringan `internal`); CDP aman karena di-publish hanya ke loopback host.
 
@@ -78,7 +78,7 @@ Google sering menolak login dari IP datacenter. Sekali saja: di perangkat rumah 
 
 ## 6. aaPanel reverse proxy
 1. Website -> Add site (domain `mgmt.example.com`), aktifkan SSL.
-2. Di konfigurasi nginx global/http aaPanel (atau di bagian atas file site di luar `server{}`) tambahkan: `upstream earnapp_mgmt { server 127.0.0.1:3000; }`.
+2. Di konfigurasi nginx global/http aaPanel (atau di bagian atas file site di luar `server{}`) tambahkan (ganti `<TAILSCALE_IP>` dengan hasil `tailscale ip -4`): `upstream earnapp_mgmt { server <TAILSCALE_IP>:3000; }`.
 3. Site -> Config: tempel isi `deploy/nginx-aapanel.conf` **di dalam blok `server{}`**, simpan, reload nginx. Jangan pakai fitur Reverse Proxy bawaan bersamaan (lokasi `/` bentrok).
 4. Uji WebSocket: buka dashboard, halaman live harus tersambung.
 
@@ -94,21 +94,37 @@ Google sering menolak login dari IP datacenter. Sekali saja: di perangkat rumah 
 3. Ambil enroll token dari halaman **Settings** dashboard.
 4. Jalankan (cek dulu dengan `--dry-run`):
 ```bash
-sudo bash install.sh --server ws://<IP-tailscale-VPS>:3000/agent --token <ENROLL_TOKEN> --station stb-N
+echo "<ENROLL_TOKEN>" > token.txt && chmod 600 token.txt     # --token terlihat di ps/riwayat shell; lebih aman pakai --token-file
+sudo bash install.sh --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --station stb-N
+shred -u token.txt   # setelah selesai
 ```
 `--station` hanya `A-Za-z0-9._-` (1-64 karakter). Skrip menulis `/etc/earnapp-agent.env` (mode 600), memasang biner ke `/usr/local/bin/earnapp-agent`, dan `systemctl enable --now earnapp-agent`. Cek: `systemctl status earnapp-agent`; STB muncul di dashboard.
 
 ## 9. Firewall (ufw)
 ```bash
 sudo ufw default deny incoming
-sudo ufw allow 22/tcp && sudo ufw allow 80,443/tcp
-sudo ufw allow in on tailscale0       # agent -> :3000, noVNC -> :3000 via tailnet
+sudo ufw allow 22/tcp
+# 80/443 HANYA dari IP Cloudflare (tanpa ini, akses langsung ke IP VPS melewati Cloudflare Access
+# dan penyerang bisa memalsukan satu entri X-Forwarded-For):
+for cidr in $(curl -fsS https://www.cloudflare.com/ips-v4; echo; curl -fsS https://www.cloudflare.com/ips-v6); do
+  sudo ufw allow from "$cidr" to any port 80,443 proto tcp
+done
+# dashboard (agent) dan noVNC hanya dari tailnet, port spesifik saja:
+sudo ufw allow in on tailscale0 to any port 3000 proto tcp
+sudo ufw allow in on tailscale0 to any port 6080 proto tcp
 sudo ufw enable
 ```
+Daftar IP Cloudflare berubah sesekali: ulangi loop di atas secara berkala (mis. bulanan via cron) dan hapus aturan lama bila perlu. Tambahan/alternatif: aktifkan **Authenticated Origin Pulls** (Cloudflare -> SSL/TLS -> Origin Server), unduh sertifikat CA Cloudflare (`origin-pull-ca.pem`) ke VPS, lalu di `server{}` aaPanel:
+```nginx
+ssl_client_certificate /etc/nginx/cloudflare-origin-pull-ca.pem;
+ssl_verify_client on;
+```
+Batasi akses tailnet dengan Tailscale ACL: hanya perangkat pemilik dan STB ber-tag `tag:stb` yang boleh ke VPS port 3000; hanya perangkat pemilik ke port 6080.
 Catatan: port Docker yang dipublikasi melewati ufw, itulah sebabnya compose hanya mengikat ke `127.0.0.1` dan IP Tailscale.
 
 ## 10. Backup & restore SQLite
 ```bash
+# perlu CLI sqlite3: sudo apt install sqlite3
 sudo -u earnapp-mgmt sqlite3 /var/lib/earnapp-mgmt/earnapp.db ".backup '/var/lib/earnapp-mgmt/backup-$(date +%F).db'"
 ```
 Jadwalkan via cron/aaPanel, salin file backup keluar VPS. Restore:
@@ -131,7 +147,7 @@ Jalankan `bash deploy/check.sh` setelah mengubah berkas deploy.
 
 ## 12. Checklist keamanan
 - [ ] CDP hanya `127.0.0.1:9222` (`docker compose ps`, `ss -ltnp | grep 9222`).
-- [ ] noVNC hanya lewat IP Tailscale; port 3000 server tidak terbuka dari internet.
+- [ ] noVNC hanya lewat IP Tailscale port 6080 dengan password (`NOVNC_PASSWORD`); server `HOST=<TAILSCALE_IP>`, port 80/443 hanya dari IP Cloudflare, ACL Tailscale membatasi akses.
 - [ ] `COOKIE_SECURE=1`, situs hanya HTTPS, Cloudflare Access hanya email pemilik.
 - [ ] `TRUST_PROXY_HOPS=2` terverifikasi (IP klien asli di log).
 - [ ] `/etc/earnapp-mgmt.env` dan `/etc/earnapp-agent.env` mode 600; tidak ada secret di repo.
