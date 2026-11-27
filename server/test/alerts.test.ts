@@ -13,8 +13,9 @@ function mk() {
 
 describe('AlertEngine', () => {
   it('single problem message has name and cause', async () => {
-    const { e, sent } = mk();
+    const { e, sent, adv } = mk();
     e.report('stb-1', 'disconnected', 'dns_fail');
+    adv(120_000);
     await e.flush();
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain('stb-1');
@@ -34,18 +35,21 @@ describe('AlertEngine', () => {
     expect(sent[0]).toContain('dan 2 lainnya');
   });
   it('dedupes repeated problem', async () => {
-    const { e, sent } = mk();
+    const { e, sent, adv } = mk();
     e.report('a', 'offline');
     e.report('a', 'offline');
+    adv(120_000);
     await e.flush();
     await e.flush();
     expect(sent).toHaveLength(1);
   });
   it('sends recovery after problem', async () => {
-    const { e, sent } = mk();
+    const { e, sent, adv } = mk();
     e.report('a', 'offline');
+    adv(120_000);
     await e.flush();
     e.report('a', 'ok');
+    adv(120_000);
     await e.flush();
     expect(sent).toHaveLength(2);
     expect(sent[1]).toContain('pulih');
@@ -74,9 +78,10 @@ describe('AlertEngine', () => {
     expect(sent).toHaveLength(2);
   });
   it('keeps messages when send throws and retries', async () => {
-    const { e, send, sent } = mk();
+    const { e, send, sent, adv } = mk();
     send.mockRejectedValueOnce(new Error('boom'));
     e.report('a', 'offline', 'reboot');
+    adv(120_000);
     await expect(e.flush()).resolves.toBeUndefined();
     expect(sent).toHaveLength(0);
     await e.flush();
@@ -88,6 +93,103 @@ describe('AlertEngine', () => {
     expect(sent[0]).toContain('1.5');
     expect(sent[0]).toContain('40');
     expect(sent[0]).toContain('45');
+  });
+});
+
+describe('AlertEngine debounce and grouping', () => {
+  const W = 120_000;
+  it('ramp: 3 held, then 5 grouped into one', async () => {
+    const { e, sent, adv } = mk();
+    for (const n of ['a', 'b', 'c']) e.report(n, 'offline');
+    adv(30_000);
+    await e.flush();
+    expect(sent).toHaveLength(0);
+    adv(30_000);
+    e.report('d', 'offline'); e.report('e', 'offline');
+    await e.flush();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('5 STB');
+  });
+  it('3 problems: nothing at 30s, 3 individual once aged', async () => {
+    const { e, sent, adv } = mk();
+    for (const n of ['a', 'b', 'c']) e.report(n, 'offline');
+    adv(30_000);
+    await e.flush();
+    expect(sent).toHaveLength(0);
+    adv(W - 30_000);
+    await e.flush();
+    expect(sent).toHaveLength(3);
+  });
+  it('backlog of 8 after failed sends is grouped', async () => {
+    const { e, sent, send, adv } = mk();
+    send.mockRejectedValue(new Error('down'));
+    for (let i = 0; i < 8; i++) e.report('s' + i, 'offline');
+    adv(10 * W);
+    await e.flush();
+    expect(sent).toHaveLength(0);
+    send.mockImplementation(async (s: string) => { sent.push(s); });
+    await e.flush();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('8 STB');
+  });
+  it('boundary 4 held vs 5 grouped', async () => {
+    const a = mk();
+    for (let i = 0; i < 4; i++) a.e.report('s' + i, 'offline');
+    await a.e.flush();
+    expect(a.sent).toHaveLength(0);
+    const b = mk();
+    for (let i = 0; i < 5; i++) b.e.report('s' + i, 'offline');
+    await b.e.flush();
+    expect(b.sent).toHaveLength(1);
+  });
+  it('exact windowMs edge', async () => {
+    const { e, sent, adv } = mk();
+    e.report('a', 'offline');
+    adv(W - 1);
+    await e.flush();
+    expect(sent).toHaveLength(0);
+    adv(1);
+    await e.flush();
+    expect(sent).toHaveLength(1);
+  });
+  it('recoveries grouped at 5', async () => {
+    const { e, sent, adv } = mk();
+    for (let i = 0; i < 5; i++) e.report('s' + i, 'offline');
+    await e.flush();
+    for (let i = 0; i < 5; i++) e.report('s' + i, 'ok');
+    adv(W);
+    await e.flush();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain('5 STB pulih');
+  });
+  it('drops stale recovery when station goes down again', async () => {
+    const { e, sent, adv } = mk();
+    e.report('a', 'offline');
+    adv(W);
+    await e.flush();
+    e.report('a', 'ok');
+    e.report('a', 'offline');
+    adv(W);
+    await e.flush();
+    expect(sent).toHaveLength(2);
+    expect(sent.some((m, i) => i > 0 && m.includes('pulih'))).toBe(false);
+  });
+  it('lastSession stamped only on delivery', async () => {
+    const { e, sent, send } = mk();
+    send.mockRejectedValueOnce(new Error('x'));
+    e.sessionExpired();
+    await e.flush();
+    expect(sent).toHaveLength(0);
+    await e.flush();
+    expect(sent).toHaveLength(1);
+  });
+  it('dailySummary does not throw and retries', async () => {
+    const { e, sent, send } = mk();
+    send.mockRejectedValueOnce(new Error('x'));
+    await expect(e.dailySummary({ earnedToday: 2, online: 1, total: 3 })).resolves.toBeUndefined();
+    expect(sent).toHaveLength(0);
+    await e.flush();
+    expect(sent).toHaveLength(1);
   });
 });
 

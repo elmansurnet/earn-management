@@ -19,6 +19,7 @@ export class AlertEngine {
   private pending: Item[] = [];
   private sessionPending = false;
   private lastSession: number | null = null;
+  private summaries: string[] = [];
 
   constructor(private readonly o: AlertOpts) {}
 
@@ -34,7 +35,7 @@ export class AlertEngine {
     if (status !== 'disconnected' && status !== 'offline') return;
     if (this.state.get(station) === status) return;
     this.state.set(station, status);
-    this.pending = this.pending.filter((i) => !(i.station === station && i.kind === 'problem'));
+    this.pending = this.pending.filter((i) => i.station !== station);
     this.pending.push({ station, kind: 'problem', status, cause, ts: this.o.now() });
   }
 
@@ -42,7 +43,6 @@ export class AlertEngine {
     const t = this.o.now();
     if (this.sessionPending) return;
     if (this.lastSession !== null && t - this.lastSession < SESSION_REPEAT_MS) return;
-    this.lastSession = t;
     this.sessionPending = true;
   }
 
@@ -59,22 +59,28 @@ export class AlertEngine {
   }
 
   async dailySummary(d: { earnedToday: number; online: number; total: number }): Promise<void> {
-    await this.o.send(`Ringkasan harian: pendapatan hari ini ${d.earnedToday}, ${d.online} dari ${d.total} STB online.`);
+    this.summaries.push(`Ringkasan harian: pendapatan hari ini ${d.earnedToday}, ${d.online} dari ${d.total} STB online.`);
+    await this.flush();
   }
 
   private build(): Msg[] {
     const out: Msg[] = [];
     if (this.sessionPending) {
-      out.push({ text: 'Sesi EarnApp kedaluwarsa, silakan login ulang.', items: [], onSent: () => { this.sessionPending = false; } });
+      out.push({ text: 'Sesi EarnApp kedaluwarsa, silakan login ulang.', items: [], onSent: () => { this.sessionPending = false; this.lastSession = this.o.now(); } });
     }
-    const cutoff = this.o.now() - this.o.windowMs;
+    for (const text of this.summaries) {
+      out.push({ text, items: [], onSent: () => { this.summaries.splice(this.summaries.indexOf(text), 1); } });
+    }
+    const now = this.o.now();
     for (const kind of ['problem', 'recovery'] as const) {
       const all = this.pending.filter((i) => i.kind === kind);
-      const recent = all.filter((i) => i.ts >= cutoff);
-      const grouped = recent.length >= this.o.groupMin;
-      const single = grouped ? all.filter((i) => i.ts < cutoff) : all;
-      if (grouped) out.push({ text: this.groupText(kind, recent), items: recent });
-      for (const i of single) out.push({ text: this.singleText(i), items: [i] });
+      if (all.length >= this.o.groupMin) {
+        out.push({ text: this.groupText(kind, all), items: all });
+        continue;
+      }
+      for (const i of all) {
+        if (now - i.ts >= this.o.windowMs) out.push({ text: this.singleText(i), items: [i] });
+      }
     }
     return out;
   }
