@@ -82,3 +82,64 @@ describe('Poller outages', () => {
     expect(o[0]).toMatchObject({ from_ts: 100_000, to_ts: null, cause: 'unknown' });
   });
 });
+
+describe('Poller outages fixes', () => {
+  const sid = (n: number) => (db.prepare('SELECT id FROM stations WHERE name=?').get(`stb-${n}`) as any).id;
+  const samp = (n: number, ts: number, up = 500) =>
+    db.prepare('INSERT INTO samples(station_id, ts, uptime_s, earnapp_active) VALUES (?,?,?,1)').run(sid(n), ts, up);
+  const outs = (n: number) => db.prepare('SELECT * FROM outages WHERE station_id=?').all(sid(n)) as any[];
+
+  it('never-sampled stations get no outage', async () => {
+    await new Poller(db, prov(async () => [dev(1)]), bus, { intervalMs: 1000 }, () => 100_000).pollOnce();
+    expect(db.prepare('SELECT COUNT(*) n FROM outages').get()).toEqual({ n: 0 });
+  });
+  it('outage tracking continues when the fetch fails', async () => {
+    samp(1, 10_000); samp(2, 10_000);
+    await new Poller(db, prov(async () => { throw new SessionExpiredError(); }), bus, { intervalMs: 1000 }, () => 500_000).pollOnce();
+    expect(outs(1)).toHaveLength(1);
+    samp(1, 499_000, 600);
+    await new Poller(db, prov(async () => { throw new SessionExpiredError(); }), bus, { intervalMs: 1000 }, () => 500_000).pollOnce();
+    expect(outs(1)[0].to_ts).toBe(500_000);
+  });
+  it('failure path does not derive disconnected from stale dashboard data', async () => {
+    samp(1, 99_000);
+    db.prepare('INSERT INTO earn_snapshots(uuid, ts, earned, uptime_ms) VALUES (?,?,?,?)').run('u1', 90_000, 1, 0);
+    db.prepare('INSERT INTO earn_snapshots(uuid, ts, earned, uptime_ms) VALUES (?,?,?,?)').run('u1', 80_000, 1, 0);
+    await new Poller(db, prov(async () => { throw new Error('x'); }), bus, { intervalMs: 1000 }, () => 100_000).pollOnce();
+    expect(outs(1)).toHaveLength(0);
+  });
+  it('one failing station does not block others or the poll event', async () => {
+    samp(1, 10_000); samp(2, 10_000); samp(3, 10_000);
+    db.exec(`CREATE TRIGGER boom BEFORE INSERT ON outages WHEN NEW.station_id=${sid(2)} BEGIN SELECT RAISE(ABORT,'boom'); END`);
+    const logs: string[] = [];
+    const polls: any[] = [];
+    bus.on('poll', (e) => polls.push(e));
+    await new Poller(db, prov(async () => [dev(1)]), bus, { intervalMs: 1000 }, () => 500_000, (m) => logs.push(m)).pollOnce();
+    expect(outs(1)).toHaveLength(1);
+    expect(outs(2)).toHaveLength(0);
+    expect(outs(3)).toHaveLength(1);
+    expect(logs).toHaveLength(1);
+    expect(polls).toHaveLength(1);
+  });
+  it('offline outage starts at lastSample+60s and uses that anchor for the window', async () => {
+    const last = 1_000_000, now = last + 8 * 60_000, from = last + 60_000;
+    samp(1, last);
+    const ev = db.prepare('INSERT INTO events(station_id, ts, kind, detail) VALUES (?,?,?,?)');
+    ev.run(sid(1), from - 11 * 60_000, 'link_down', '');
+    ev.run(sid(1), from - 5 * 60_000, 'dns_fail', '');
+    await new Poller(db, prov(async () => [dev(1)]), bus, { intervalMs: 1000 }, () => now).pollOnce();
+    const o = outs(1)[0];
+    expect(o.from_ts).toBe(from);
+    expect(o.cause).toBe('dns_fail');
+    expect(JSON.parse(o.evidence_json)).toHaveLength(1);
+  });
+  it('reboot cause is assigned on recovery when uptime dropped', async () => {
+    samp(1, 10_000, 5000);
+    const p = (t: number) => new Poller(db, prov(async () => [dev(1)]), bus, { intervalMs: 1000 }, () => t);
+    await p(500_000).pollOnce();
+    expect(outs(1)[0].cause).toBe('unknown');
+    samp(1, 499_000, 20);
+    await p(500_000).pollOnce();
+    expect(outs(1)[0]).toMatchObject({ cause: 'reboot', to_ts: 500_000 });
+  });
+});

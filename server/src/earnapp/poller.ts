@@ -1,6 +1,6 @@
 import type { Database } from 'better-sqlite3';
 import type { Bus } from '../bus.js';
-import { deriveStatus } from '../status.js';
+import { deriveStatus, OFFLINE_AFTER_MS } from '../status.js';
 import { recordTransition } from '../analytics/outages.js';
 import { SessionExpiredError, type SessionProvider } from './session.js';
 
@@ -14,6 +14,7 @@ export class Poller {
     private bus: Bus,
     private opts: { intervalMs: number },
     private now: () => number = Date.now,
+    private log: (msg: string, err: unknown) => void = (m, e) => console.error(m, e instanceof Error ? e.message : e),
   ) {}
 
   private setStatus(status: 'valid' | 'expired' | 'error', ts: number): void {
@@ -24,7 +25,7 @@ export class Poller {
     })();
   }
 
-  private updateOutages(now: number): void {
+  private updateOutages(now: number, fresh: boolean): void {
     const get = (k: string) => (this.db.prepare('SELECT value v FROM settings WHERE key=?').get(k) as { v: string } | undefined)?.v;
     const idleMin = Number(get('idle_threshold_min'));
     const idleThresholdMs = (Number.isFinite(idleMin) && idleMin > 0 ? idleMin : 90) * 60_000;
@@ -32,8 +33,10 @@ export class Poller {
     const samples = this.db.prepare('SELECT ts, uptime_s, earnapp_active a FROM samples WHERE station_id=? ORDER BY ts DESC LIMIT 2');
     const snaps = this.db.prepare('SELECT ts, earned, uptime_ms FROM earn_snapshots WHERE uuid=? ORDER BY ts DESC');
     for (const st of stations) {
+      try {
       const [last, prev] = samples.all(st.id) as { ts: number; uptime_s: number | null; a: number | null }[];
       const sn = snaps.all(st.u) as { ts: number; earned: number | null; uptime_ms: number | null }[];
+      if (!last) continue;
       let since = 0;
       if (sn.length) {
         let oldest = sn[0].ts;
@@ -42,11 +45,19 @@ export class Poller {
       }
       const status = deriveStatus({
         now, lastSampleTs: last?.ts ?? null, earnappActive: !!last?.a,
-        dashUptimeMs: sn.slice(0, 2).map((r) => r.uptime_ms ?? -1), earnedUnchangedMs: since, idleThresholdMs,
+        dashUptimeMs: !fresh ? [] : sn.slice(0, 2).map((r) => r.uptime_ms ?? -1), earnedUnchangedMs: since, idleThresholdMs,
       });
       const resets = !!last && !!prev && last.uptime_s != null && prev.uptime_s != null && last.uptime_s < prev.uptime_s;
-      recordTransition(this.db, st.id, status, now, resets);
+      const fromTs = status === 'offline' ? last.ts + OFFLINE_AFTER_MS : now;
+      recordTransition(this.db, st.id, status, now, resets, fromTs);
+      } catch (e) {
+        this.log(`outage tracking failed for station ${st.id}`, e);
+      }
     }
+  }
+
+  private safeOutages(ts: number, fresh: boolean): void {
+    try { this.db.transaction(() => this.updateOutages(ts, fresh))(); } catch (e) { this.log('outage tracking failed', e); }
   }
 
   async pollOnce(): Promise<void> {
@@ -56,6 +67,7 @@ export class Poller {
       devices = await this.provider.fetchDevices();
     } catch (e) {
       this.setStatus(e instanceof SessionExpiredError ? 'expired' : 'error', ts);
+      this.safeOutages(ts, false);
       return;
     }
     const mapped = new Set(
@@ -73,7 +85,7 @@ export class Poller {
       }
       this.setStatus('valid', ts);
     })();
-    this.db.transaction(() => this.updateOutages(ts))();
+    this.safeOutages(ts, true);
     this.bus.emit('poll', { ts, mapped: n, unmapped: unmappedTitles.length, unmappedTitles });
   }
 
