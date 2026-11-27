@@ -20,7 +20,8 @@ import { LiveHub } from './api/live.js';
 import { closeSockets } from './api/sockets.js';
 import { buildOverview, type RuntimeState } from './api/overview.js';
 import { rollupAndPrune } from './retention.js';
-import { SwitchingProvider, StatusTracker, makeRepairRun, scheduleDaily, serialize, telegramSender } from './wiring.js';
+import { SwitchingProvider, StatusTracker, STARTUP_GRACE_MS, makeRepairRun, scheduleDaily, serialize, telegramSender } from './wiring.js';
+import { loadStationStates } from './api/stationState.js';
 
 export const POLL_MS = 5 * 60_000;
 export const TRACK_MS = 30_000;
@@ -62,6 +63,9 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
   const flush = () => alertQueue(() => alerts.flush()).catch((e) => log('alert flush failed', e));
 
   const commands = new CommandStore(db);
+  const startedAt = Date.now();
+  const currentStatus = (name: string) =>
+    loadStationStates(db, Date.now(), settings.idleThresholdMs(), settings.session().status === 'valid').find((s) => s.name === name)?.status ?? null;
   let tracker: StatusTracker | null = null;
   const repair = new RepairController({
     run: makeRepairRun({ send, audit, store: commands }),
@@ -70,17 +74,18 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
     isAuto: (s) => settings.isAutoRepair(s),
     killSwitch: () => settings.killSwitch(),
     massOutage: () => tracker?.massOutage() ?? false,
+    currentStatus,
     notify: (_s, msg) => { telegram(msg).catch((e) => log('repair notify failed', e)); },
     log: (m) => log(m),
   });
-  tracker = new StatusTracker({ db, settings, alerts, repair, live, state, audit, log: (m) => log(m) });
+  tracker = new StatusTracker({ db, settings, alerts, repair, live, state, audit, startedAt, log: (m) => log(m) });
   const evaluate = () => { tracker!.evaluate().catch((e) => log('status tracking failed', e)); };
   const pushOverview = () => {
     if (live.size() === 0) return;
     try { live.broadcast({ type: 'overview', data: buildOverview(db, settings, state, Date.now()) }); } catch (e) { log('overview broadcast failed', e); }
   };
 
-  const poller = new Poller(db, new SwitchingProvider(settings), bus, { intervalMs: POLL_MS });
+  const poller = new Poller(db, new SwitchingProvider(settings), bus, { intervalMs: POLL_MS, graceUntil: startedAt + STARTUP_GRACE_MS });
   bus.on('poll', (info) => { state.unmapped = info.unmapped; evaluate(); pushOverview(); });
 
   const here = dirname(fileURLToPath(import.meta.url));

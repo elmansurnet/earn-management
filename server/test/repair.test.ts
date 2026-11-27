@@ -6,7 +6,7 @@ const MIN = 60_000;
 const H = 60 * MIN;
 
 function mk(over: Partial<{ auto: boolean; kill: boolean; mass: boolean; fail: boolean }> = {}, db = openDb(':memory:')) {
-  const st = { t: 1_000_000, auto: over.auto ?? true, kill: over.kill ?? false, mass: over.mass ?? false, fail: over.fail ?? false };
+  const st = { t: 1_000_000, auto: over.auto ?? true, kill: over.kill ?? false, mass: over.mass ?? false, fail: over.fail ?? false, status: 'disconnected' as string | null };
   const calls: string[] = [];
   const notes: string[] = [];
   const timers: { at: number; res: () => void }[] = [];
@@ -22,6 +22,7 @@ function mk(over: Partial<{ auto: boolean; kill: boolean; mass: boolean; fail: b
   const c = new RepairController({
     run, now: () => st.t, sleep, db, log: (m: string) => { logs.push(m); },
     isAuto: () => st.auto, killSwitch: () => st.kill, massOutage: () => st.mass,
+    currentStatus: () => st.status as never,
     notify: (s, m) => notes.push(`${s}:${m}`),
   });
   return { c, st, calls, notes, run, adv, db, logs, signals, mkAgain: () => mk(over, db) };
@@ -250,5 +251,53 @@ describe('final review I2: ladder steps carry auto/manual mode', () => {
     await m.adv(5 * MIN);
     await p;
     expect(m.run).toHaveBeenLastCalledWith('b', 'reboot', 'manual');
+  });
+});
+
+describe('final review I3: reboot only while the station is still bad', () => {
+  it.each([['earning'], ['idle']] as const)('manual repair on a %s station: restart only, no reboot after 5 min', async (status) => {
+    const m = mk();
+    m.st.status = status;
+    const p = m.c.manualRepair('a');
+    await m.adv(0);
+    await m.adv(5 * MIN);
+    await p;
+    expect(m.calls).toEqual(['a:restart_earnapp']);
+    expect(m.notes).toEqual([]);
+  });
+  it.each([['disconnected'], ['offline']] as const)('still %s after 5 min: reboot', async (status) => {
+    const m = mk();
+    m.st.status = status;
+    await m.c.onDisconnected('a', 'earnapp_stopped');
+    await m.adv(5 * MIN);
+    await m.c.whenIdle('a');
+    expect(m.calls).toEqual(['a:restart_earnapp', 'a:reboot']);
+  });
+  it('status unknown (station removed): no reboot', async () => {
+    const m = mk();
+    m.st.status = null;
+    await m.c.onDisconnected('a', 'earnapp_stopped');
+    await m.adv(5 * MIN);
+    await m.c.whenIdle('a');
+    expect(m.calls).toEqual(['a:restart_earnapp']);
+  });
+});
+
+describe('final review minor: exhausted notifies once per 24 h window', () => {
+  it('repeated disconnects after the budget is spent notify only once until 24 h passed', async () => {
+    const m = mk();
+    for (let i = 0; i < 3; i++) {
+      await m.c.onDisconnected('a', 'unknown');
+      await m.adv(5 * MIN);
+      await m.c.whenIdle('a');
+      await m.adv(10 * MIN);
+    }
+    const before = m.notes.length;
+    for (let i = 0; i < 4; i++) { expect(await m.c.onDisconnected('a', 'unknown')).toBe('exhausted'); await m.adv(MIN); }
+    expect(m.notes.length - before).toBe(1);
+    expect(m.notes.at(-1)).toMatch(/habis/);
+    await m.adv(24 * H);
+    for (let i = 0; i < 3; i++) await m.c.onDisconnected('b', 'unknown'); // other stations unaffected
+    expect(m.notes.filter((n) => n.startsWith('a:') && /habis/.test(n))).toHaveLength(1);
   });
 });

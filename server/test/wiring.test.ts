@@ -281,6 +281,67 @@ describe('final review C1: site-wide outage', () => {
   });
 });
 
+describe('final review I9: server restart', () => {
+  function restarted(n: number, startedAt: number) {
+    const db = openDb(':memory:');
+    const settings = new SettingsService(db, KEY);
+    let now = startedAt;
+    const ins = db.prepare("INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES (?,?,'h')");
+    for (let i = 1; i <= n; i++) ins.run(`s${i}`, `u${i}`);
+    const sample = (id: number, active = true) => db.prepare('INSERT OR REPLACE INTO samples(station_id, ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active, earnapp_since_s) VALUES (?,?,1,1,100,?,?,?,1)')
+      .run(id, now, 'l', `p${id}`, active ? 1 : 0);
+    const report = vi.fn();
+    const onDisconnected = vi.fn(async () => 'started' as const);
+    const mkTracker = () => new StatusTracker({
+      db, settings, alerts: { report, sessionExpired: () => {} }, repair: { onDisconnected, onRecovered: () => {} },
+      live: { broadcast: () => {} }, state: { unmapped: 0, repair: new Map() }, now: () => now, startedAt,
+    });
+    const outages = () => db.prepare('SELECT station_id s, kind, to_ts t FROM outages').all();
+    return { db, sample, report, onDisconnected, mkTracker, outages, set: (t: number) => { now = t; } };
+  }
+  const T = 10_000_000_000;
+
+  it('agents reconnecting within 45 s of a restart: no outage rows, no alerts', async () => {
+    const r = restarted(3, T);
+    r.set(T - 50_000);
+    for (let i = 1; i <= 3; i++) r.sample(i); // last samples before the restart
+    const tracker = r.mkTracker();
+    r.set(T + 15_000); // 65 s since the last sample: looks offline, but agents are still backing off
+    await tracker.evaluate();
+    r.set(T + 40_000);
+    for (let i = 1; i <= 3; i++) r.sample(i);
+    r.set(T + 45_000);
+    await tracker.evaluate();
+    r.set(T + 100_000);
+    for (let i = 1; i <= 2; i++) r.sample(i); // s3 never comes back
+    await tracker.evaluate();
+    expect(r.report).not.toHaveBeenCalledWith('s1', expect.anything(), expect.anything());
+    expect(r.report).not.toHaveBeenCalledWith('s2', expect.anything(), expect.anything());
+    r.set(T + 160_000);
+    for (let i = 1; i <= 2; i++) r.sample(i);
+    await tracker.evaluate(); // grace over: s3 really is offline now
+    expect(r.outages()).toEqual([{ s: 3, kind: 'offline', t: null }]);
+    expect(r.report.mock.calls.map((c) => c[0])).toEqual(['s3']);
+  });
+
+  it('an outage already open before the restart: no duplicate alert, no repair re-fire', async () => {
+    const r = restarted(1, T);
+    r.db.prepare("INSERT INTO outages(station_id, from_ts, to_ts, cause, evidence_json, kind) VALUES (1, ?, NULL, 'earnapp_stopped', '[]', 'disconnected')").run(T - 600_000);
+    r.set(T - 5_000);
+    r.sample(1, false);
+    const tracker = r.mkTracker();
+    r.set(T + 10_000);
+    r.sample(1, false);
+    await tracker.evaluate();
+    r.set(T + 120_000);
+    r.sample(1, false);
+    await tracker.evaluate();
+    expect(r.report).not.toHaveBeenCalled();
+    expect(r.onDisconnected).not.toHaveBeenCalled();
+    expect(tracker.massOutage()).toBe(false);
+  });
+});
+
 describe('SettingsService.isAutoRepair', () => {
   it('global, group or per-station flag enables auto repair', () => {
     const db = openDb(':memory:');
@@ -321,7 +382,7 @@ describe('fix round 1: StatusTracker records all transitions before repairing', 
       .run(id, now, 'l', `p${id}`, active ? 1 : 0);
     const run = vi.fn(async () => {});
     let tracker!: StatusTracker;
-    const repair = new RepairController({ run, now: () => now, isAuto: () => true, killSwitch: () => false, massOutage: () => tracker.massOutage(), db, log: () => {} });
+    const repair = new RepairController({ run, now: () => now, isAuto: () => true, killSwitch: () => false, massOutage: () => tracker.massOutage(), currentStatus: () => 'disconnected', db, log: () => {} });
     const state = { unmapped: 0, repair: new Map() };
     tracker = new StatusTracker({ db, settings, alerts: { report: () => {}, sessionExpired: () => {} }, repair, live: { broadcast: () => {} }, state, now: () => now });
     for (let i = 1; i <= 6; i++) sample(i, true);

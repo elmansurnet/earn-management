@@ -166,3 +166,16 @@ describe('Poller stale-dashboard handling', () => {
     expect(after[0].to_ts).toBe(120_000);
   });
 });
+
+describe('final review I9: poller startup grace', () => {
+  it('does not record offline outages before graceUntil', async () => {
+    db.prepare('INSERT INTO samples(station_id, ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active, earnapp_since_s) VALUES (1, 1000, 1,1,100,?,?,1,1)').run('l', 'p');
+    let now = 100_000;
+    const p = new Poller(db, prov(async () => [dev(0)]), bus, { intervalMs: 1000, graceUntil: 150_000 }, () => now);
+    await p.pollOnce();
+    expect(db.prepare('SELECT COUNT(*) n FROM outages').get()).toEqual({ n: 0 });
+    now = 200_000;
+    await p.pollOnce();
+    expect(db.prepare('SELECT kind FROM outages').all()).toEqual([{ kind: 'offline' }]);
+  });
+});

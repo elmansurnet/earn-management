@@ -106,7 +106,11 @@ export interface TrackerDeps {
   log?: (msg: string) => void;
   /** Audit sink for auto-repair decisions (station, cause, outcome). */
   audit?: (a: Audit) => void;
+  /** Server start time: for STARTUP_GRACE_MS after it, offline is neither recorded nor alerted (agents are still reconnecting). */
+  startedAt?: number;
 }
+
+export const STARTUP_GRACE_MS = 90_000;
 
 const isBad = (s: Status) => s === 'disconnected' || s === 'offline';
 
@@ -118,7 +122,20 @@ export class StatusTracker {
   private prev = new Map<string, { status: Status; since: number; cause?: Cause; from?: Status | null }>();
   private now: () => number;
 
-  constructor(private d: TrackerDeps) { this.now = d.now ?? Date.now; }
+  constructor(private d: TrackerDeps) {
+    this.now = d.now ?? Date.now;
+    // `prev` is in memory only: seed it from outages still open in the DB, so a station that was
+    // already bad before a restart is not alerted / repaired again as if it were new.
+    try {
+      const open = d.db.prepare(`SELECT s.name, o.from_ts f, o.cause, o.kind FROM outages o JOIN stations s ON s.id=o.station_id
+        WHERE o.to_ts IS NULL ORDER BY o.from_ts`).all() as { name: string; f: number; cause: Cause | null; kind: string | null }[];
+      for (const o of open) this.prev.set(o.name, { status: o.kind === 'disconnected' ? 'disconnected' : 'offline', since: o.f, cause: o.cause ?? undefined, from: null });
+    } catch (e) { this.log(`status tracking: seeding from open outages failed: ${(e as Error).message}`); }
+  }
+
+  private inGrace(now: number): boolean {
+    return this.d.startedAt !== undefined && now - this.d.startedAt < STARTUP_GRACE_MS;
+  }
 
   /** Resolves once the auto-repair decisions triggered by this evaluation have settled. */
   async evaluate(): Promise<void> {
@@ -131,8 +148,10 @@ export class StatusTracker {
     // Phase 1: record every transition of this evaluation first, so massOutage() (consulted by
     // RepairController.onDisconnected) sees the complete picture of a simultaneous outage.
     const changes: { name: string; from: Status | null; to: Status; cause?: Cause }[] = [];
+    const grace = this.inGrace(now);
     for (const s of states) {
       if (!s.last) continue; // never sampled: no outage, nothing to report
+      if (grace && s.status === 'offline') continue; // agents back off up to 30 s after a restart: not an outage yet
       let cause: Cause | undefined;
       try {
         recordTransition(this.d.db, s.id, s.status, now, s.uptimeResets, s.fromTs, !fresh);

@@ -12,7 +12,8 @@ export class Poller {
     private db: Database,
     private provider: SessionProvider,
     private bus: Bus,
-    private opts: { intervalMs: number },
+    /** graceUntil: before this time offline is not recorded (server just started, agents reconnecting). */
+    private opts: { intervalMs: number; graceUntil?: number },
     private now: () => number = Date.now,
     private log: (msg: string, err: unknown) => void = (m, e) => console.error(m, e instanceof Error ? e.message : e),
   ) {}
@@ -32,6 +33,7 @@ export class Poller {
     const idleThresholdMs = (Number.isFinite(idleMin) && idleMin > 0 ? idleMin : 90) * 60_000;
     for (const s of loadStationStates(this.db, now, idleThresholdMs, fresh)) {
       if (!s.uuid || !s.last) continue;
+      if (s.status === 'offline' && this.opts.graceUntil !== undefined && now < this.opts.graceUntil) continue;
       try {
         recordTransition(this.db, s.id, s.status, now, s.uptimeResets, s.fromTs, !fresh);
       } catch (e) {

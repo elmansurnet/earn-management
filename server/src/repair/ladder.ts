@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { Cause } from '../analytics/cause.js';
+import type { Status } from '../status.js';
 
 export type Preset = 'restart_earnapp' | 'reboot';
 export type Outcome = 'started' | 'held' | 'skipped' | 'exhausted';
@@ -17,6 +18,8 @@ export interface RepairOpts {
   isAuto: (station: string) => boolean;
   killSwitch: () => boolean;
   massOutage: () => boolean;
+  /** Current derived status (null = unknown station). The reboot step runs only while it is disconnected/offline. */
+  currentStatus: (station: string) => Status | null;
   db: Database.Database;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   notify?: (station: string, message: string) => void;
@@ -44,6 +47,18 @@ export class RepairController {
   }
 
   private key(station: string): string { return `repair_attempts:${station}`; }
+
+  /** "Budget exhausted" is told once per 24 h window per station, not on every disconnect. */
+  private notifyExhausted(station: string): void {
+    const k = `repair_exhausted_notified:${station}`;
+    try {
+      const row = this.o.db.prepare('SELECT value FROM settings WHERE key = ?').get(k) as { value: string } | undefined;
+      const last = Number(row?.value);
+      if (Number.isFinite(last) && this.o.now() - last < WINDOW_MS) return;
+      this.o.db.prepare('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, String(this.o.now()));
+    } catch (e) { this.log(`repair: exhausted marker failed for ${station}: ${(e as Error).message}`); }
+    this.notify(station, `${station}: perbaikan otomatis habis (${MAX_ATTEMPTS}x dalam 24 jam), perlu cek manual`);
+  }
 
   /** Attempt timestamps within the last 24 h (older entries pruned). */
   private attempts(station: string): number[] {
@@ -73,7 +88,7 @@ export class RepairController {
       if (this.active.has(station)) return 'skipped';
       const att = this.attempts(station);
       if (att.length >= MAX_ATTEMPTS) {
-        this.notify(station, `${station}: perbaikan otomatis habis (${MAX_ATTEMPTS}x dalam 24 jam), perlu cek manual`);
+        this.notifyExhausted(station);
         return 'exhausted';
       }
       if (att.length && this.o.now() - Math.max(...att) < COOLDOWN_MS) return 'skipped';
@@ -142,6 +157,13 @@ export class RepairController {
       if (a.cancelled) return;
       await Promise.race([this.sleep(WAIT_MS, a.ac.signal), cancelled]);
       if (a.cancelled) return;
+      // Recovery is only signalled on a bad->good transition; a station that was never bad (manual
+      // "Perbaiki sekarang" on an earning/idle STB) or recovered unnoticed must not be rebooted.
+      const status = this.o.currentStatus(station);
+      if (status !== 'disconnected' && status !== 'offline') {
+        this.log(`repair: ${station} is ${status ?? 'unknown'} after restart, reboot skipped`);
+        return;
+      }
       await this.step(station, 'reboot', a.mode);
       this.notify(station, `${station}: restart EarnApp dan reboot sudah dicoba tetapi belum pulih`);
     } catch (e) {
