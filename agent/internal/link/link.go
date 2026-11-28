@@ -59,7 +59,19 @@ type Deps struct {
 	Log   func(format string, args ...any)
 	// Dialer defaults to a dialer with TLS certificate verification (system roots).
 	Dialer *websocket.Dialer
+	// After is the timer used for the hello-acceptance cap (default time.After).
+	After func(d time.Duration) <-chan time.Time
+	// Now is the clock for back-off decisions (default time.Now).
+	Now func() time.Time
+	// SaveState persists the per-station token (default: atomic file write).
+	SaveState func(path, tok string) error
 }
+
+// stateRetryEvery: how often a failed state save is retried while connected.
+var stateRetryEvery = 60 * time.Second
+
+// helloAckWait caps the wait for proof that the server accepted the hello before draining.
+const helloAckWait = 5 * time.Second
 
 const (
 	DefaultSampleEvery = 15 * time.Second
@@ -93,8 +105,9 @@ type agent struct {
 
 	notify chan struct{} // queue has new messages
 
-	mu    sync.Mutex
-	token string
+	mu           sync.Mutex
+	token        string
+	statePending bool // token received but not yet saved (retried before each hello and while connected)
 
 	cmdWG  sync.WaitGroup
 	cmdSem chan struct{}
@@ -124,6 +137,15 @@ func Run(ctx context.Context, cfg Config, d Deps) error {
 	if d.Sleep == nil {
 		d.Sleep = sleepCtx
 	}
+	if d.After == nil {
+		d.After = time.After
+	}
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if d.SaveState == nil {
+		d.SaveState = saveState
+	}
 	if d.Dialer == nil {
 		d.Dialer = &websocket.Dialer{HandshakeTimeout: 15 * time.Second, Proxy: http.ProxyFromEnvironment}
 	}
@@ -132,8 +154,10 @@ func Run(ctx context.Context, cfg Config, d Deps) error {
 		a.logf = log.Printf
 	}
 	a.token = cfg.Token
-	if t := loadState(cfg.StatePath); t != "" {
+	if t, err := loadState(cfg.StatePath); t != "" {
 		a.token = t
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		a.logf("link: state file %s is unreadable or invalid (%v); using TOKEN from the env file", cfg.StatePath, err)
 	}
 
 	var wg sync.WaitGroup
@@ -146,7 +170,7 @@ func Run(ctx context.Context, cfg Config, d Deps) error {
 
 	attempt := 0
 	for ctx.Err() == nil {
-		started := time.Now()
+		started := a.d.Now()
 		code, err := a.session(ctx)
 		if ctx.Err() != nil {
 			break
@@ -154,7 +178,7 @@ func Run(ctx context.Context, cfg Config, d Deps) error {
 		var delay time.Duration
 		switch code {
 		case 4401:
-			a.logf("link: server rejected the token (close 4401): check TOKEN in /etc/earnapp-agent.env or allow re-enroll for this station in the web UI; retrying in %s", AuthBackoff)
+			a.logf("link: server rejected the token (close 4401): check the saved station token in %s and TOKEN in /etc/earnapp-agent.env, or allow re-enroll for this station in the web UI; retrying in %s", a.cfg.StatePath, AuthBackoff)
 			delay, attempt = AuthBackoff+jitter(5*time.Second), 0
 		case 4400:
 			a.logf("link: server rejected the hello (close 4400, invalid station name?); retrying in %s", AuthBackoff)
@@ -163,7 +187,7 @@ func Run(ctx context.Context, cfg Config, d Deps) error {
 			a.logf("link: replaced by another agent using station %q (close 4000); retrying in %s", a.cfg.Station, AuthBackoff)
 			delay, attempt = AuthBackoff+jitter(5*time.Second), 0
 		default:
-			if time.Since(started) >= stableAfter {
+			if a.d.Now().Sub(started) >= stableAfter {
 				attempt = 0
 			}
 			delay = expBackoff(attempt)
@@ -338,13 +362,26 @@ func (a *agent) session(ctx context.Context) (int, error) {
 	defer c.Close()
 	c.SetReadLimit(MaxFrame)
 	w := &wsWriter{c: c}
+	a.trySaveState() // a token from an earlier enrollment that could not be saved yet
 	if err := w.writeJSON(hello{T: "hello", Station: a.cfg.Station, Token: a.currentToken(), EarnappUUID: uuid, AgentVersion: a.d.Version}); err != nil {
 		return 0, err
 	}
 	a.logf("link: connected to server as %q", a.cfg.Station)
 
+	// The queue is drained only once the server has proven it accepted the hello: a pong to the
+	// ping below (Node ws does not pong after it sent a close, e.g. 4401) or any server frame.
+	// A rejected hello therefore never consumes the backlog (written frames would be dropped).
+	accepted := make(chan struct{})
+	var acceptOnce sync.Once
+	accept := func() { acceptOnce.Do(func() { close(accepted) }) }
 	c.SetReadDeadline(time.Now().Add(readTimeout))
-	c.SetPongHandler(func(string) error { return c.SetReadDeadline(time.Now().Add(readTimeout)) })
+	c.SetPongHandler(func(string) error {
+		accept()
+		return c.SetReadDeadline(time.Now().Add(readTimeout))
+	})
+	if err := c.WriteControl(websocket.PingMessage, []byte("hello"), time.Now().Add(writeTimeout)); err != nil {
+		return 0, err
+	}
 
 	var swg sync.WaitGroup
 	defer func() {
@@ -356,7 +393,7 @@ func (a *agent) session(ctx context.Context) (int, error) {
 		swg.Wait()
 	}()
 
-	swg.Add(3)
+	swg.Add(4)
 	go func() { // closes the socket when the session ends (unblocks ReadMessage)
 		defer swg.Done()
 		<-sctx.Done()
@@ -378,8 +415,27 @@ func (a *agent) session(ctx context.Context) (int, error) {
 			}
 		}
 	}()
-	go func() { // flusher: backlog first (oldest first), then each new message
+	go func() { // state save retry while connected
 		defer swg.Done()
+		t := time.NewTicker(stateRetryEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-sctx.Done():
+				return
+			case <-t.C:
+				a.trySaveState()
+			}
+		}
+	}()
+	go func() { // flusher: after acceptance (or the cap), backlog first (oldest first), then each new message
+		defer swg.Done()
+		select {
+		case <-accepted:
+		case <-a.d.After(helloAckWait): // server slow to pong: drain anyway; a later close is handled normally
+		case <-sctx.Done():
+			return // closed while waiting (hello rejected): keep the backlog
+		}
 		for {
 			if err := a.d.Queue.Drain(w.write); err != nil {
 				cancel()
@@ -403,6 +459,7 @@ func (a *agent) session(ctx context.Context) (int, error) {
 			return 0, err
 		}
 		c.SetReadDeadline(time.Now().Add(readTimeout))
+		accept() // any server frame proves the hello was accepted
 		if typ != websocket.TextMessage {
 			continue
 		}
@@ -488,12 +545,32 @@ func (a *agent) enrolled(tok string) {
 	}
 	a.mu.Lock()
 	a.token = tok
+	a.statePending = true
 	a.mu.Unlock()
-	if err := saveState(a.cfg.StatePath, tok); err != nil {
-		a.logf("link: enrolled, but saving the station token to %s failed: %v (kept in memory)", a.cfg.StatePath, err)
+	a.logf("link: enrolled by the server")
+	a.trySaveState()
+}
+
+// trySaveState persists a token that is not saved yet. A failure is logged every time (loudly:
+// after an agent restart the enroll token no longer works for this station) and retried before
+// the next hello and every stateRetryEvery while connected. The token itself is never logged.
+func (a *agent) trySaveState() {
+	a.mu.Lock()
+	pending, tok := a.statePending, a.token
+	a.mu.Unlock()
+	if !pending {
 		return
 	}
-	a.logf("link: enrolled; station token saved to %s", a.cfg.StatePath)
+	if err := a.d.SaveState(a.cfg.StatePath, tok); err != nil {
+		a.logf("link: ERROR saving the station token to %s failed: %v (kept in memory, retrying; fix this before the agent restarts or the station must be re-enrolled)", a.cfg.StatePath, err)
+		return
+	}
+	a.mu.Lock()
+	if a.token == tok {
+		a.statePending = false
+	}
+	a.mu.Unlock()
+	a.logf("link: station token saved to %s", a.cfg.StatePath)
 }
 
 // command runs a cmd in the background; its result goes through the queue, so it survives a
@@ -522,16 +599,16 @@ func (a *agent) command(ctx context.Context, r exec.Request) {
 }
 
 // loadState returns the saved per-station token ("" if none or invalid).
-func loadState(path string) string {
+func loadState(path string) (string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	tok := strings.TrimSpace(string(b))
 	if !tokenRE.MatchString(tok) {
-		return ""
+		return "", errors.New("invalid token format") // never echo the content
 	}
-	return tok
+	return tok, nil
 }
 
 // saveState writes the token atomically: temp file (0600) in the same directory (0700), fsync,

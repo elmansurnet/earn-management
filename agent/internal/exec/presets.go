@@ -5,12 +5,15 @@
 package exec
 
 // PresetDef is one preset: a constant bash script and its own maximum run time (seconds).
-// Reboot presets print their message first; the actual `systemctl reboot` is issued by the
+// TimeoutS is authoritative for presets (the request's timeout_s is ignored: killing e.g.
+// `wifiid-stb --renew-ip` mid-run would skip its cleanup). Reboot presets print their message first; the actual `systemctl reboot` is issued by the
 // Executor after the result has been queued (see Executor.Handle).
 type PresetDef struct {
 	Script   string
 	TimeoutS int
 	Reboot   bool
+	// Update: run UpdateScriptPath when checkUpdateScript allows it, else Script (instructions).
+	Update bool
 }
 
 const (
@@ -33,10 +36,9 @@ done
 echo "== disk"; df -h /
 echo "== memori"; free -m`
 
-const updateAgentScript = `if [ -x /etc/earnapp-agent/update.sh ]; then
-  exec /etc/earnapp-agent/update.sh
-fi
-echo "Tidak ada /etc/earnapp-agent/update.sh yang dapat dijalankan."
+// updateAgentScript only prints instructions; the Executor runs UpdateScriptPath itself after
+// checking its ownership and permissions.
+const updateAgentScript = `echo "/etc/earnapp-agent/update.sh tidak dijalankan."
 echo "Agent tidak mengunduh apa pun sendiri. Untuk memperbarui: salin biner baru ke STB lalu jalankan"
 echo "  sudo bash install.sh --server <URL> --token-file <file> --station <nama>"
 echo "atau buat /etc/earnapp-agent/update.sh (milik root, mode 700) yang melakukan pembaruan."`
@@ -69,13 +71,16 @@ var Presets = map[string]PresetDef{
 	"status":            {Script: statusScript, TimeoutS: DefaultTimeoutS},
 	"reboot":            {Script: `echo "Reboot dalam 3 detik (setelah hasil ini terkirim)."`, TimeoutS: DefaultTimeoutS, Reboot: true},
 	"restart_tailscale": {Script: "systemctl restart tailscaled && sleep 2 && systemctl is-active tailscaled", TimeoutS: DefaultTimeoutS},
-	"update_agent":      {Script: updateAgentScript, TimeoutS: 120},
+	"update_agent":      {Script: updateAgentScript, TimeoutS: 120, Update: true},
 }
 
-// effectiveTimeout: the request's timeout capped by the preset's own maximum; <= 0 means the max.
-func effectiveTimeout(req, max int) int {
-	if req <= 0 || req > max {
-		return max
+// shellTimeout: a shell request's timeout clamped to 1..MaxShellTimeoutS (<= 0 means the default).
+func shellTimeout(req int) int {
+	switch {
+	case req <= 0:
+		return DefaultTimeoutS
+	case req > MaxShellTimeoutS:
+		return MaxShellTimeoutS
 	}
 	return req
 }

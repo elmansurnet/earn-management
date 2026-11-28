@@ -167,13 +167,14 @@ func RunShell(ctx context.Context, script string, timeoutS int, maxOut int) CmdR
 	return res
 }
 
-// RunPreset runs a preset by name. The request's timeout is capped by the preset's own maximum.
+// RunPreset runs a preset by name with the preset's own timeout. timeoutS (the request's value)
+// is ignored on purpose: the preset table is authoritative (see PresetDef).
 func RunPreset(ctx context.Context, name string, timeoutS int) (CmdResult, error) {
 	def, ok := lookupPreset(name)
 	if !ok {
 		return CmdResult{}, fmt.Errorf("unknown preset %q", name)
 	}
-	return RunShell(ctx, def.Script, effectiveTimeout(timeoutS, def.TimeoutS), MaxOutput), nil
+	return (&Executor{}).runPreset(ctx, def), nil
 }
 
 func lookupPreset(name string) (PresetDef, bool) {
@@ -187,6 +188,27 @@ type Executor struct {
 	Shell     func(ctx context.Context, script string, timeoutS, maxOut int) CmdResult
 	Systemctl func(ctx context.Context, args ...string) error
 	Sleep     func(ctx context.Context, d time.Duration)
+	// UpdateCheck decides whether update_agent may run UpdateScriptPath (default checkUpdateScript).
+	UpdateCheck func() (bool, string)
+}
+
+// runPreset runs def with its own timeout; an Update preset runs UpdateScriptPath only when the
+// ownership/permission check passes, otherwise its instructions plus the reason.
+func (e *Executor) runPreset(ctx context.Context, def PresetDef) CmdResult {
+	if def.Update {
+		check := e.UpdateCheck
+		if check == nil {
+			check = checkUpdateScript
+		}
+		ok, reason := check()
+		if ok {
+			return e.shell()(ctx, "exec "+UpdateScriptPath, def.TimeoutS, MaxOutput)
+		}
+		res := e.shell()(ctx, def.Script, def.TimeoutS, MaxOutput)
+		res.Stdout = truncateUTF8("agent: "+reason+"\n"+res.Stdout, MaxOutput)
+		return res
+	}
+	return e.shell()(ctx, def.Script, def.TimeoutS, MaxOutput)
 }
 
 // RebootDelay separates queuing the reboot preset's result from the actual reboot.
@@ -206,7 +228,10 @@ func errResult(id, msg string) CmdResult {
 // Handle runs r and passes the result to emit (which queues it). For a reboot preset the reboot
 // happens only after emit returned and RebootDelay elapsed, so the result is sent first.
 func (e *Executor) Handle(ctx context.Context, r Request, emit func(CmdResult)) {
-	timeout := int(r.TimeoutS)
+	timeout := 0
+	if r.TimeoutS >= 1 {
+		timeout = int(min(r.TimeoutS, MaxShellTimeoutS))
+	}
 	var res CmdResult
 	var reboot bool
 	switch r.Kind {
@@ -216,17 +241,14 @@ func (e *Executor) Handle(ctx context.Context, r Request, emit func(CmdResult)) 
 			res = errResult(r.ID, fmt.Sprintf("unknown preset %q", truncateUTF8(r.Name, 64)))
 			break
 		}
-		res = e.shell()(ctx, def.Script, effectiveTimeout(timeout, def.TimeoutS), MaxOutput)
+		res = e.runPreset(ctx, def) // the request's timeout_s is ignored for presets
 		reboot = def.Reboot
 	case "shell":
 		if strings.TrimSpace(r.Script) == "" {
 			res = errResult(r.ID, "empty script")
 			break
 		}
-		if timeout <= 0 {
-			timeout = DefaultTimeoutS
-		}
-		res = e.shell()(ctx, r.Script, effectiveTimeout(timeout, MaxShellTimeoutS), MaxOutput)
+		res = e.shell()(ctx, r.Script, shellTimeout(timeout), MaxOutput)
 	default:
 		res = errResult(r.ID, fmt.Sprintf("unknown command kind %q", truncateUTF8(r.Kind, 32)))
 	}

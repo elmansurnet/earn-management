@@ -674,14 +674,14 @@ func TestSaveStateAtomic(t *testing.T) {
 	if err := saveState(p, "tok2"); err != nil {
 		t.Fatal(err)
 	}
-	if tok := loadState(p); tok != "tok2" {
+	if tok, _ := loadState(p); tok != "tok2" {
 		t.Fatalf("state %q", tok)
 	}
 	ents, _ := os.ReadDir(filepath.Dir(p))
 	if len(ents) != 1 {
 		t.Fatalf("temp files left: %v", ents)
 	}
-	if loadState(filepath.Join(t.TempDir(), "missing")) != "" {
+	if tok, _ := loadState(filepath.Join(t.TempDir(), "missing")); tok != "" {
 		t.Fatal("missing state must be empty")
 	}
 }

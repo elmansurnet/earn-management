@@ -2,6 +2,7 @@ package exec
 
 import (
 	"context"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -122,14 +123,110 @@ func TestRunPresetUnknown(t *testing.T) {
 	}
 }
 
-func TestEffectiveTimeout(t *testing.T) {
-	cases := []struct{ req, max, want int }{
-		{30, 120, 30}, {300, 120, 120}, {0, 60, 60}, {-5, 60, 60},
+// Shell scripts honour the request's timeout, clamped to 1..3600 s (<= 0 means the default).
+func TestShellTimeout(t *testing.T) {
+	cases := []struct{ req, want int }{
+		{30, 30}, {10, 10}, {1, 1}, {3600, 3600}, {99999, MaxShellTimeoutS}, {0, DefaultTimeoutS}, {-5, DefaultTimeoutS},
 	}
 	for _, c := range cases {
-		if got := effectiveTimeout(c.req, c.max); got != c.want {
-			t.Errorf("effectiveTimeout(%d,%d)=%d want %d", c.req, c.max, got, c.want)
+		if got := shellTimeout(c.req); got != c.want {
+			t.Errorf("shellTimeout(%d)=%d want %d", c.req, got, c.want)
 		}
+	}
+}
+
+// Presets: the preset's own timeout is authoritative; the request's timeout_s is ignored
+// (the server always sends 30; killing wifiid-stb --renew-ip mid-run skips its cleanup).
+func TestPresetIgnoresRequestTimeout(t *testing.T) {
+	var got []int
+	e := &Executor{
+		Shell: func(ctx context.Context, script string, timeoutS, maxOut int) CmdResult {
+			got = append(got, timeoutS)
+			return CmdResult{}
+		},
+		Systemctl: func(ctx context.Context, args ...string) error { return nil },
+		Sleep:     func(ctx context.Context, d time.Duration) {},
+	}
+	for _, req := range []float64{30, 5, 0, 9999} {
+		e.Handle(context.Background(), Request{ID: "r", Kind: "preset", Name: "wifiid_renew_ip", TimeoutS: req}, func(CmdResult) {})
+		e.Handle(context.Background(), Request{ID: "q", Kind: "preset", Name: "wifi_qc", TimeoutS: req}, func(CmdResult) {})
+	}
+	for i, v := range got {
+		want := 300
+		if i%2 == 1 {
+			want = 120
+		}
+		if v != want {
+			t.Fatalf("preset timeouts %v (request value must be ignored)", got)
+		}
+	}
+}
+
+func TestShellHonoursSmallerRequestTimeout(t *testing.T) {
+	var got int
+	e := &Executor{
+		Shell: func(ctx context.Context, script string, timeoutS, maxOut int) CmdResult {
+			got = timeoutS
+			return CmdResult{}
+		},
+		Systemctl: func(ctx context.Context, args ...string) error { return nil },
+		Sleep:     func(ctx context.Context, d time.Duration) {},
+	}
+	e.Handle(context.Background(), Request{ID: "s", Kind: "shell", Script: "id", TimeoutS: 10}, func(CmdResult) {})
+	if got != 10 {
+		t.Fatalf("shell timeout %d, want 10", got)
+	}
+}
+
+func TestUpdateScriptDecision(t *testing.T) {
+	root := func(mode os.FileMode) *statInfo { return &statInfo{Mode: mode, UID: 0} }
+	cases := []struct {
+		name      string
+		dir, file *statInfo
+		ok        bool
+		reason    string
+	}{
+		{"ok", root(os.ModeDir | 0o700), root(0o700), true, ""},
+		{"ok 755", root(os.ModeDir | 0o755), root(0o755), true, ""},
+		{"missing", root(os.ModeDir | 0o700), nil, false, "tidak ada"},
+		{"symlink", root(os.ModeDir | 0o700), root(os.ModeSymlink | 0o777), false, "bukan berkas biasa"},
+		{"not executable", root(os.ModeDir | 0o700), root(0o600), false, "tidak dapat dieksekusi"},
+		{"not root", root(os.ModeDir | 0o700), &statInfo{Mode: 0o700, UID: 1000}, false, "bukan milik root"},
+		{"group writable", root(os.ModeDir | 0o700), root(0o770), false, "dapat ditulis"},
+		{"world writable", root(os.ModeDir | 0o700), root(0o707), false, "dapat ditulis"},
+		{"dir not root", &statInfo{Mode: os.ModeDir | 0o700, UID: 1000}, root(0o700), false, "/etc/earnapp-agent"},
+		{"dir writable", root(os.ModeDir | 0o777), root(0o700), false, "/etc/earnapp-agent"},
+		{"dir missing", nil, nil, false, "tidak ada"},
+	}
+	for _, c := range cases {
+		ok, reason := updateDecision(c.dir, c.file)
+		if ok != c.ok || (c.reason != "" && !strings.Contains(reason, c.reason)) {
+			t.Errorf("%s: ok=%v reason=%q", c.name, ok, reason)
+		}
+	}
+}
+
+func TestUpdateAgentRunsScriptOnlyWhenAllowed(t *testing.T) {
+	var scripts []string
+	e := &Executor{
+		Shell: func(ctx context.Context, script string, timeoutS, maxOut int) CmdResult {
+			scripts = append(scripts, script)
+			return CmdResult{Stdout: "out\n"}
+		},
+		Systemctl: func(ctx context.Context, args ...string) error { return nil },
+		Sleep:     func(ctx context.Context, d time.Duration) {},
+	}
+	e.UpdateCheck = func() (bool, string) { return false, "update.sh bukan milik root" }
+	var res CmdResult
+	e.Handle(context.Background(), Request{ID: "u", Kind: "preset", Name: "update_agent"}, func(r CmdResult) { res = r })
+	if len(scripts) != 1 || scripts[0] != Presets["update_agent"].Script || !strings.Contains(res.Stdout, "bukan milik root") {
+		t.Fatalf("refused: scripts=%q res=%+v", scripts, res)
+	}
+	scripts = nil
+	e.UpdateCheck = func() (bool, string) { return true, "" }
+	e.Handle(context.Background(), Request{ID: "u", Kind: "preset", Name: "update_agent"}, func(r CmdResult) { res = r })
+	if len(scripts) != 1 || scripts[0] != "exec "+UpdateScriptPath {
+		t.Fatalf("allowed: scripts=%q", scripts)
 	}
 }
 
