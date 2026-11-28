@@ -24,7 +24,7 @@ func TestFakeCodeOnlyInTaggedFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := string(b)
+		s := strings.ReplaceAll(string(b), "\r\n", "\n") // a CRLF checkout (core.autocrlf) is fine too
 		isFake := strings.HasPrefix(s, "//go:build fakecollect\n")
 		if isFake {
 			tagged++
@@ -37,7 +37,7 @@ func TestFakeCodeOnlyInTaggedFiles(t *testing.T) {
 		t.Error("no fakecollect file found (host_fake.go missing?)")
 	}
 	real, err := os.ReadFile("host_real.go")
-	if err != nil || !strings.HasPrefix(string(real), "//go:build !fakecollect\n") {
+	if err != nil || !strings.HasPrefix(strings.ReplaceAll(string(real), "\r\n", "\n"),"//go:build !fakecollect\n") {
 		t.Errorf("host_real.go must start with //go:build !fakecollect (err %v)", err)
 	}
 }
