@@ -65,36 +65,50 @@ func run(envPath, statePath, queuePath string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	col := collect.NewCollector(ipProviders, collect.HTTPGetter(5*time.Second))
+	h := newHost(ctx, stop)
 	evCh := make(chan events.Event, 64)
 	var wg sync.WaitGroup
 	wg.Add(3)
-	go func() { defer wg.Done(); runJournal(ctx, evCh) }()
+	go func() { defer wg.Done(); h.journal(ctx, evCh) }()
 	go func() {
 		defer wg.Done()
-		events.PollTransitions(ctx, 15*time.Second, hasDefaultRoute, "link_down", "link_up", evCh)
+		events.PollTransitions(ctx, 15*time.Second, h.defaultRoute, "link_down", "link_up", evCh)
 	}()
 	go func() {
 		defer wg.Done()
-		events.PollTransitions(ctx, 30*time.Second, tailscaleUp, "tailscale_down", "tailscale_up", evCh)
+		events.PollTransitions(ctx, 30*time.Second, h.tailscaleUp, "tailscale_down", "tailscale_up", evCh)
 	}()
 
 	ptys := exec.NewPTYManager()
 	executor := &exec.Executor{}
-	err = link.Run(ctx, link.Config{URL: cfg.URL, Token: cfg.Token, Station: cfg.Station, StatePath: statePath}, link.Deps{
-		Sample:  func(ctx context.Context) any { return col.Sample(ctx) },
+	err = link.Run(ctx, link.Config{URL: cfg.URL, Token: cfg.Token, Station: cfg.Station, StatePath: statePath, SampleEvery: h.sampleEvery}, link.Deps{
+		Sample:  h.sample,
 		Queue:   q,
 		Events:  evCh,
-		ShowID:  showID,
+		ShowID:  h.showID,
 		Exec:    executor.Handle,
 		PTY:     ptys,
 		Version: version,
+		Sleep:   h.sleep,
 	})
 	ptys.CloseAll()
 	stop()
 	wg.Wait()
 	log.Printf("earnapp-agent: stopped")
 	return err
+}
+
+// host is everything the agent reads from or probes on the STB. host_real.go (default build)
+// wires the real host; host_fake.go (build tag fakecollect, integration tests only) wires
+// deterministic fakes. Nil/zero fields mean the link package defaults.
+type host struct {
+	sample       func(ctx context.Context) any
+	journal      func(ctx context.Context, out chan<- events.Event)
+	defaultRoute func(ctx context.Context) bool
+	tailscaleUp  func(ctx context.Context) bool
+	showID       func(ctx context.Context) *string
+	sampleEvery  time.Duration
+	sleep        func(ctx context.Context, d time.Duration) error
 }
 
 func output(ctx context.Context, timeout time.Duration, name string, args ...string) (string, error) {
