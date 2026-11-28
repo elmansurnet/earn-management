@@ -287,6 +287,30 @@ describe('Settings', () => {
     await waitFor(() => expect(h.putSettings).toHaveBeenCalledWith({ telegram_chat_id: '43' }));
   });
 
+  it('notify_backup_wifi checkbox reflects the server state and toggling sends exactly that field', async () => {
+    h.putSettings.mockResolvedValue(view({ notify_backup_wifi: false }));
+    await mount();
+    const cb = screen.getByRole('checkbox', { name: 'Beritahu lewat Telegram saat STB pindah ke Wi-Fi backup' });
+    expect(cb).toBeChecked();
+    fireEvent.click(cb);
+    await waitFor(() => expect(h.putSettings).toHaveBeenCalledTimes(1));
+    expect(h.putSettings).toHaveBeenCalledWith({ notify_backup_wifi: false });
+    await waitFor(() => expect(cb).not.toBeChecked());
+    expect(cb).not.toBeDisabled();
+  });
+
+  it('notify_backup_wifi initial off state comes from GET; a failed toggle reverts and says "Gagal menyimpan"', async () => {
+    h.getSettings.mockResolvedValue(view({ notify_backup_wifi: false }));
+    h.putSettings.mockRejectedValue(new ApiError(500, 'boom'));
+    await mount();
+    const cb = screen.getByRole('checkbox', { name: 'Beritahu lewat Telegram saat STB pindah ke Wi-Fi backup' });
+    expect(cb).not.toBeChecked();
+    fireEvent.click(cb);
+    expect(await screen.findByText(/Gagal menyimpan/)).toBeInTheDocument();
+    expect(h.putSettings).toHaveBeenCalledWith({ notify_backup_wifi: true });
+    expect(cb).not.toBeChecked();
+  });
+
   it('save with no changes sends nothing', async () => {
     await mount();
     fireEvent.click(screen.getByRole('button', { name: 'Simpan' }));
@@ -430,6 +454,20 @@ describe('StationDetail', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Konfirmasi' }));
     await waitFor(() => expect(h.streamCommands).toHaveBeenCalledTimes(1));
     expect(h.streamCommands).toHaveBeenCalledWith({ targets: ['STB-1'], spec: { kind: 'preset', name: 'reboot' }, confirm: 1 });
+  });
+
+  it('Restart EarnApp shows the caution description as text before sending, without a dialog', async () => {
+    await mount();
+    expect(screen.getByTestId('restart-warning')).toHaveTextContent('Hati-hati: Memulai ulang layanan EarnApp.');
+    fireEvent.click(screen.getByRole('button', { name: 'Restart EarnApp' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(h.streamCommands).toHaveBeenCalledTimes(1));
+  });
+
+  it('an unknown link mode from a newer server shows the raw string, not blank', async () => {
+    h.getStation.mockResolvedValue({ ...detail(), station: st(1, { linkMode: 'mesh' as never }) });
+    await mount();
+    expect(screen.getByTestId('link-section')).toHaveTextContent('mesh');
   });
 
   it('shows the Jaringan section: mode, active SSID, reason and link history as text', async () => {

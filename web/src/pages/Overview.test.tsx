@@ -200,11 +200,12 @@ describe('Overview Wi-Fi backup and danger levels', () => {
     expect(h.streamCommands).not.toHaveBeenCalled();
   });
 
-  it('a caution preset shows its description in the menu and, with several targets, in the confirmation', async () => {
+  it('restart/reboot are not duplicated in the menu; a caution preset shows its description in the confirmation', async () => {
     await mount();
     selectTiles(1, 2);
     fireEvent.click(screen.getByRole('button', { name: /Perintah/ }));
-    expect(screen.getByText('Memulai ulang layanan EarnApp.')).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Restart EarnApp/ })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /Reboot/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Restart EarnApp' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('Memulai ulang layanan EarnApp.');
   });

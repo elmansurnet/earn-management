@@ -47,6 +47,14 @@ describe('PresetPicker', () => {
     expect(groups).toEqual(['EarnApp', 'WiFi.id', 'Wi-Fi backup', 'Jaringan', 'Sistem']);
   });
 
+  it('keeps presets of an unknown category as extra groups after the known ones, alphabetical', () => {
+    const extra = [...list, P('x1', 'Zeta', 'Zulu' as never), P('x2', 'Alfa', 'Alpha' as never)];
+    const { container } = render(<PresetPicker presets={extra} value="" onChange={() => {}} />);
+    const groups = [...container.querySelectorAll('optgroup')].map((g) => g.getAttribute('label'));
+    expect(groups).toEqual(['EarnApp', 'WiFi.id', 'Wi-Fi backup', 'Jaringan', 'Sistem', 'Alpha', 'Zulu']);
+    expect(screen.getByRole('option', { name: 'Alfa' })).toBeInTheDocument();
+  });
+
   it('marks danger with text and shows the description of the selected preset', () => {
     const { rerender } = render(<PresetPicker presets={list} value="" onChange={() => {}} />);
     expect(screen.getByRole('option', { name: /⛔.*Reboot perangkat/ })).toBeInTheDocument();

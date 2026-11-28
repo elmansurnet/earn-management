@@ -6,8 +6,11 @@ export const CATEGORY_ORDER: PresetCategory[] = ['EarnApp', 'WiFi.id', 'Wi-Fi ba
 /** Text markers (never color-only). */
 export const DANGER_MARK: Record<PresetDanger, string> = { none: '', caution: '⚠', high: '⛔' };
 
-export function groupPresets(presets: PresetInfo[]): { category: PresetCategory; items: PresetInfo[] }[] {
-  return CATEGORY_ORDER
+/** Known categories in fixed order; categories from a newer server follow, alphabetically (never dropped). */
+export function groupPresets(presets: PresetInfo[]): { category: string; items: PresetInfo[] }[] {
+  const known: string[] = CATEGORY_ORDER;
+  const extra = [...new Set(presets.map((p) => p.category as string).filter((c) => !known.includes(c)))].sort();
+  return [...known, ...extra]
     .map((category) => ({ category, items: presets.filter((p) => p.category === category) }))
     .filter((g) => g.items.length > 0);
 }

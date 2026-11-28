@@ -73,4 +73,29 @@ describe('web/src/types.ts mirrors server/src/api/types.ts', () => {
       expect(union('./types.ts', n)).toEqual(server);
     }
   });
+
+  /** Top-level keys of the inline element type after `<field>:` in an interface body. */
+  const inlineKeys = (path: string, field: string): string[] => {
+    const text = readFileSync(new URL(path, import.meta.url), 'utf8');
+    const m = new RegExp(`${field}:\\s*\\{([^}]*)\\}\\[\\]`).exec(text);
+    return m ? [...m[1]!.matchAll(/(\w+)\??\s*:/g)].map((x) => x[1]!).sort() : [];
+  };
+
+  it('StationDetail.linkHistory element fields match the server', () => {
+    const server = inlineKeys('../../server/src/api/types.ts', 'linkHistory');
+    expect(server).toContain('reason');
+    expect(server.length).toBeGreaterThan(3);
+    expect(inlineKeys('./types.ts', 'linkHistory')).toEqual(server);
+  });
+
+  it('LinkWarning.kind values match the server', () => {
+    const kinds = (path: string): string[] => {
+      const text = readFileSync(new URL(path, import.meta.url), 'utf8');
+      const m = /interface LinkWarning \{[^}]*kind:([^;]+);/.exec(text);
+      return m ? [...m[1]!.matchAll(/'([^']+)'/g)].map((x) => x[1]!).sort() : [];
+    };
+    const server = kinds('../../server/src/api/types.ts');
+    expect(server).toContain('backup_wifi');
+    expect(kinds('./types.ts')).toEqual(server);
+  });
 });

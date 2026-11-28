@@ -347,6 +347,13 @@ describe('Wi-Fi backup visibility', () => {
     expect(container).toHaveTextContent('<img src=x onerror=alert(1)>');
   });
 
+  it('LinkBadge shows the raw string for an unknown mode and "-" for an empty one', () => {
+    const { container, rerender } = render(<LinkBadge mode={'mesh' as never} ssid={null} />);
+    expect(container).toHaveTextContent('mesh');
+    rerender(<LinkBadge mode={'' as never} ssid={null} />);
+    expect(container).toHaveTextContent('-');
+  });
+
   it('LinkBadge primary renders no badge', () => {
     const { container } = render(<LinkBadge mode="primary" ssid="WIFI.ID" />);
     expect(container.querySelector('.lbadge')).toBeNull();
@@ -388,6 +395,14 @@ describe('SelectionBar preset menu', () => {
     { name: 'status', label: 'Cek status', category: 'Sistem', danger: 'none', description: 'Uptime.' },
     { name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'Menghidupkan ulang STB.' },
   ];
+  it('does not list the presets that have dedicated buttons', () => {
+    render(<SelectionBar selected={['A']} presets={presets} onClear={() => {}} onAction={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: /Perintah/ }));
+    expect(screen.queryByRole('menuitem', { name: /Restart EarnApp/ })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /Reboot/ })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: /Cek status/ })).toBeInTheDocument();
+  });
+
   it('groups by category and marks high presets with text', () => {
     const onAction = vi.fn();
     render(<SelectionBar selected={['A']} presets={presets} onClear={() => {}} onAction={onAction} />);

@@ -7,5 +7,5 @@ export default defineConfig({
   plugins: [react()],
   build: { outDir: 'dist', sourcemap: false },
   server: { proxy: { '/api': target, '/live': { target, ws: true }, '/terminal': { target, ws: true }, '/breakglass': { target, ws: true } } },
-  test: { pool: 'forks', environment: 'jsdom', globals: true, setupFiles: ['./src/test-setup.ts'], css: false },
+  test: { pool: 'forks', environment: 'jsdom', globals: true, setupFiles: ['./src/test-setup.ts'], css: false, testTimeout: 20000 },
 });

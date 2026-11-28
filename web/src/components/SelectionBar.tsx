@@ -2,6 +2,9 @@ import { useState } from 'react';
 import { groupPresets, presetLabel } from '../presets';
 import type { PresetInfo } from '../types';
 
+/** Presets with a dedicated button next to the menu. */
+const DEDICATED = new Set(['restart_earnapp', 'reboot']);
+
 export type BulkAction = { kind: 'preset'; name: string } | { kind: 'terminal' };
 
 export function SelectionBar({ selected, presets, onClear, onAction }: {
@@ -19,7 +22,7 @@ export function SelectionBar({ selected, presets, onClear, onAction }: {
         <button className="btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>Perintah ▾</button>
         {open && (
           <div className="menu" role="menu">
-            {groupPresets(presets).map((g) => (
+            {groupPresets(presets.filter((p) => !DEDICATED.has(p.name))).map((g) => (
               <div key={g.category} role="group" aria-label={g.category}>
                 <div className="mgroup" aria-hidden="true">{g.category}</div>
                 {g.items.map((p) => (

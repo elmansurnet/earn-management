@@ -108,6 +108,8 @@ export function Settings() {
           {view.telegram_token_set && <span className="okmsg">token tersimpan</span>}</div>
         <div className="field"><label htmlFor="tgc">Chat ID Telegram</label>
           <input id="tgc" aria-label="Chat ID Telegram" value={tgChat} onChange={(e) => setTgChat(e.target.value)} /></div>
+        <label><input type="checkbox" disabled={busy} aria-label="Beritahu lewat Telegram saat STB pindah ke Wi-Fi backup" checked={view.notify_backup_wifi}
+          onChange={(e) => toggle({ notify_backup_wifi: e.target.checked })} /> Beritahu lewat Telegram saat STB pindah ke Wi-Fi backup</label>
       </div>
 
       <div className="sec">

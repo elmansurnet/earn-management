@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ApiError, getStation, reenroll, repair, streamCommands } from '../api';
+import { ApiError, getPresets, getStation, reenroll, repair, streamCommands } from '../api';
 import { Sparkline } from '../components/Sparkline';
 import { TerminalView } from '../components/TerminalView';
 import { ConfirmBulk } from '../components/ConfirmBulk';
 import { LinkBadge } from '../components/LinkBadge';
 import { CAUSE_LABEL, fmtDuration, fmtTime, LINK_LABEL, STATUS_LABEL } from '../format';
-import type { StationDetail as Detail, Status } from '../types';
+import { dangerNote } from '../presets';
+import type { PresetInfo, StationDetail as Detail, Status } from '../types';
 
 const PILL: Record<Status, string> = { earning: 'ok', idle: 'idle', disconnected: 'bad', offline: 'off' };
 
@@ -17,6 +18,7 @@ export function StationDetail({ name }: { name: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [term, setTerm] = useState<'none' | 'station' | 'breakglass'>('none');
   const [rebootOpen, setRebootOpen] = useState(false);
+  const [presets, setPresets] = useState<PresetInfo[]>([]);
   const [repairArmed, setRepairArmed] = useState(false);
   const [reenrollArmed, setReenrollArmed] = useState(false);
 
@@ -26,6 +28,7 @@ export function StationDetail({ name }: { name: string }) {
       else if (!(e instanceof ApiError && e.status === 401)) setError('Gagal memuat data STB');
     });
   }, [name]);
+  useEffect(() => { getPresets().then((r) => setPresets(r.presets)).catch(() => {}); }, []);
   useEffect(() => { load(); const t = setInterval(load, 30_000); return () => clearInterval(t); }, [load]);
 
   const runPreset = async (preset: 'restart_earnapp' | 'reboot') => {
@@ -63,6 +66,7 @@ export function StationDetail({ name }: { name: string }) {
   if (!d) return <div className="ea"><div className="mut">Memuat data…</div></div>;
 
   const s = d.station;
+  const restartNote = dangerNote(presets.find((p) => p.name === 'restart_earnapp'));
   const cpu = d.samples.flatMap((p) => (p.cpuPct === null ? [] : [p.cpuPct]));
   const temp = d.samples.flatMap((p) => (p.tempC === null ? [] : [p.tempC]));
   const now = Date.now();
@@ -83,6 +87,7 @@ export function StationDetail({ name }: { name: string }) {
         <button className="btn dng" onClick={() => setTerm((t) => (t === 'breakglass' ? 'none' : 'breakglass'))}>SSH darurat</button>
         <button className="btn" onClick={() => void clickReenroll()} onBlur={() => setReenrollArmed(false)}>{reenrollArmed ? 'Klik lagi untuk izinkan enroll ulang' : 'Izinkan enroll ulang'}</button>
       </div>
+      {restartNote && <div className="preset-desc caution" data-testid="restart-warning">{restartNote}</div>}
       {term !== 'none' && (
         <div className="sec">
           <h3>{term === 'station' ? 'Terminal' : 'SSH darurat (Tailscale)'}</h3>
@@ -91,7 +96,7 @@ export function StationDetail({ name }: { name: string }) {
       )}
       <div className="sec" data-testid="link-section">
         <h3>Jaringan</h3>
-        <div className="ip"><span className="mut">Mode</span><b style={{ width: 'auto' }}>{s.linkMode === 'primary' ? 'Utama' : LINK_LABEL[s.linkMode]}</b>
+        <div className="ip"><span className="mut">Mode</span><b style={{ width: 'auto' }}>{s.linkMode === 'primary' ? 'Utama' : (LINK_LABEL[s.linkMode] ?? (s.linkMode || '-'))}</b>
           {s.linkMode === 'unknown' && <span className="mut">data link belum ada atau lebih dari 5 menit</span>}</div>
         <div className="ip"><span className="mut">SSID aktif</span><b style={{ width: 'auto' }}>{s.linkSsid ?? '—'}</b></div>
         {s.linkSince !== null && <div className="ip"><span className="mut">Sejak</span><span>{fmtTime(s.linkSince)}</span></div>}
