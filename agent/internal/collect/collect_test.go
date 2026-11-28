@@ -49,7 +49,7 @@ func TestParseUptime(t *testing.T) {
 }
 
 func TestPublicIPFallsBack(t *testing.T) {
-	get := func(u string) (string, error) {
+	get := func(_ context.Context, u string) (string, error) {
 		if u == "a" {
 			return "", errors.New("boom")
 		}
@@ -62,11 +62,11 @@ func TestPublicIPFallsBack(t *testing.T) {
 }
 
 func TestPublicIPAllFail(t *testing.T) {
-	get := func(string) (string, error) { return "", errors.New("x") }
+	get := func(context.Context, string) (string, error) { return "", errors.New("x") }
 	if ip := PublicIP(context.Background(), []string{"a", "b"}, get); ip != nil {
 		t.Fatalf("want nil got %q", *ip)
 	}
-	garbage := func(string) (string, error) { return "<html>", nil }
+	garbage := func(context.Context, string) (string, error) { return "<html>", nil }
 	if ip := PublicIP(context.Background(), []string{"a"}, garbage); ip != nil {
 		t.Fatalf("non-IP must be nil, got %q", *ip)
 	}
@@ -106,7 +106,7 @@ func TestCollectorSample(t *testing.T) {
 			}
 			return "", errors.New("n/a")
 		},
-		Get:       func(string) (string, error) { return "9.9.9.9", nil },
+		Get:       func(context.Context, string) (string, error) { return "9.9.9.9", nil },
 		Providers: []string{"p"},
 		LocalIP:   func() string { return "10.0.0.5" },
 		DriverOf:  func(string) string { return "" },
@@ -126,8 +126,8 @@ func TestCollectorSample(t *testing.T) {
 	if !s.EarnappActive || s.EarnappSinceS == nil || *s.EarnappSinceS != 1000 {
 		t.Fatalf("earnapp %+v", s)
 	}
-	if s.Link != nil {
-		t.Fatalf("link must be nil without a default route: %+v", s.Link)
+	if s.Link == nil || s.Link.DefaultIface != nil || s.Link.DefaultMetric != nil {
+		t.Fatalf("link without a default route must exist with null route fields: %+v", s.Link)
 	}
 }
 
@@ -135,13 +135,13 @@ func TestSampleFailuresAreNull(t *testing.T) {
 	c := &Collector{
 		FS:        fstest.MapFS{},
 		Run:       func(context.Context, string, ...string) (string, error) { return "", errors.New("x") },
-		Get:       func(string) (string, error) { return "", errors.New("x") },
+		Get:       func(context.Context, string) (string, error) { return "", errors.New("x") },
 		Providers: []string{"p"},
 		LocalIP:   func() string { return "" },
 		DriverOf:  func(string) string { return "" },
 	}
 	s := c.Sample(context.Background())
-	if s.TempC != nil || s.PublicIP != nil || s.Link != nil || s.EarnappActive || s.EarnappSinceS != nil {
+	if s.TempC != nil || s.PublicIP != nil || s.EarnappActive || s.EarnappSinceS != nil {
 		t.Fatalf("%+v", s)
 	}
 }

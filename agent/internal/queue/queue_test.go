@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func open(t *testing.T, max int64) (*Queue, string) {
@@ -203,5 +204,145 @@ func TestConcurrentPushDrain(t *testing.T) {
 		if v != 1 {
 			t.Fatalf("%s delivered %d times", k, v)
 		}
+	}
+}
+
+func TestHugeLengthPrefixIsCorruptTail(t *testing.T) {
+	q, p := open(t, 1<<20)
+	q.Push([]byte("keep"))
+	q.Close()
+	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	f.Write([]byte{0x3f, 0xff, 0xff, 0xff, 0, 0, 0, 0, 1, 2, 3}) // ~1 GiB claimed, 3 bytes present
+	f.Close()
+	q2, err := Open(p, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q2.Close()
+	if got := collect(q2); fmt.Sprint(got) != "[keep]" {
+		t.Fatalf("%v", got)
+	}
+	// length within the cap but larger than what is left in the file
+	q2.Push([]byte("x"))
+	q2.Close()
+	f, _ = os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	f.Write([]byte{0, 0x0f, 0, 0, 0, 0, 0, 0, 9})
+	f.Close()
+	q3, err := Open(p, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q3.Close()
+	if q3.Len() != 1 {
+		t.Fatalf("len %d", q3.Len())
+	}
+}
+
+func TestPushRejectsOversizedMessage(t *testing.T) {
+	q, _ := open(t, 100)
+	if err := q.Push(make([]byte, 101)); err == nil {
+		t.Fatal("expected error")
+	}
+	if q.Len() != 0 {
+		t.Fatal("must not be queued")
+	}
+}
+
+func TestRewriteFailureKeepsQueueUsable(t *testing.T) {
+	q, p := open(t, 1<<20)
+	for _, m := range []string{"a", "b", "c"} {
+		q.Push([]byte(m))
+	}
+	q.renameFn = func(string, string) error { return errors.New("disk says no") }
+	err := q.Drain(func([]byte) error { return nil })
+	if err == nil {
+		t.Fatal("expected rewrite error")
+	}
+	if q.Len() != 3 {
+		t.Fatalf("memory must match disk, len %d", q.Len())
+	}
+	q.renameFn = os.Rename
+	if err := q.Push([]byte("d")); err != nil {
+		t.Fatalf("queue must stay usable: %v", err)
+	}
+	q.Close()
+	q2, _ := Open(p, 1<<20)
+	defer q2.Close()
+	if got := collect(q2); fmt.Sprint(got) != "[a b c d]" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestCompactionFailureKeepsMessages(t *testing.T) {
+	q, _ := open(t, 100)
+	q.renameFn = func(string, string) error { return errors.New("no") }
+	failed := false
+	for i := 0; i < 6; i++ {
+		if err := q.Push(make([]byte, 30)); err != nil {
+			failed = true
+		}
+	}
+	if !failed {
+		t.Fatal("expected a compaction error")
+	}
+	if q.Len() != 6 {
+		t.Fatalf("len %d", q.Len())
+	}
+	q.renameFn = os.Rename
+	if err := q.Push(make([]byte, 30)); err != nil {
+		t.Fatal(err)
+	}
+	if q.Len() >= 7 {
+		t.Fatalf("compaction should have run, len %d", q.Len())
+	}
+}
+
+func TestWriteFailureDoesNotCorrupt(t *testing.T) {
+	q, p := open(t, 1<<20)
+	q.Push([]byte("first"))
+	fail := true
+	q.writeFn = func(f *os.File, b []byte) (int, error) {
+		if fail {
+			fail = false
+			n, _ := f.Write(b[:len(b)/2])
+			return n, errors.New("short write")
+		}
+		return f.Write(b)
+	}
+	if err := q.Push([]byte("broken")); err == nil {
+		t.Fatal("expected error")
+	}
+	if err := q.Push([]byte("second")); err != nil {
+		t.Fatal(err)
+	}
+	q.Close()
+	q2, _ := Open(p, 1<<20)
+	defer q2.Close()
+	if got := collect(q2); fmt.Sprint(got) != "[first second]" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestSyncPolicy(t *testing.T) {
+	q, _ := open(t, 1<<20)
+	now := time.Unix(1000, 0)
+	q.now = func() time.Time { return now }
+	q.lastSync = now
+	syncs := 0
+	q.syncFn = func(f *os.File) error { syncs++; return nil }
+	q.Push([]byte("a"))
+	q.Push([]byte("b"))
+	if syncs != 0 {
+		t.Fatalf("pushes within 1s must be batched, syncs=%d", syncs)
+	}
+	now = now.Add(2 * time.Second)
+	q.Push([]byte("c"))
+	if syncs != 1 {
+		t.Fatalf("syncs=%d", syncs)
+	}
+	q.Push([]byte("d")) // dirty again
+	q.Close()
+	if syncs != 2 {
+		t.Fatalf("Close must sync dirty data, syncs=%d", syncs)
 	}
 }

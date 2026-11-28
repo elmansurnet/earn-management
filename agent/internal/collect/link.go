@@ -59,9 +59,12 @@ func ParseDefaultRoute(text string) (iface string, metric int, ok bool) {
 			case "dev":
 				dev = f[i+1]
 			case "metric":
-				if n, err := strconv.Atoi(f[i+1]); err == nil {
-					m = n
+				n, err := strconv.Atoi(f[i+1])
+				if err != nil || n < 0 {
+					dev = "" // malformed route, ignore the whole line
+					break
 				}
+				m = n
 			}
 		}
 		if dev == "" {
@@ -87,6 +90,20 @@ func ParseIwLink(text string) (string, bool) {
 	return "", false
 }
 
+// limit cuts s to at most n runes (server schema limits), never splitting a rune.
+func limit(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
+	}
+	return s
+}
+
 func clean(s string) string { return strings.TrimSpace(strings.Trim(s, "\r\n")) }
 
 func readTrim(fsys fs.FS, name string) (string, bool) {
@@ -97,17 +114,48 @@ func readTrim(fsys fs.FS, name string) (string, bool) {
 	return clean(string(b)), true
 }
 
-func readPtr(fsys fs.FS, name string) *string {
+func readPtr(fsys fs.FS, name string, max int) *string {
 	s, ok := readTrim(fsys, name)
 	if !ok || s == "" {
 		return nil
 	}
+	s = limit(s, max)
 	return &s
 }
 
 func exists(fsys fs.FS, name string) bool {
 	_, err := fs.Stat(fsys, name)
 	return err == nil
+}
+
+// activeProfile returns the validated active profile name ("" if missing or suspicious).
+func activeProfile(fsys fs.FS) string {
+	prof, _ := readTrim(fsys, "etc/wifiid-stb/active_profile")
+	if prof == "" || strings.ContainsAny(prof, "/\\") || strings.Contains(prof, "..") {
+		return ""
+	}
+	return prof
+}
+
+// wifiIface finds the Wi-Fi interface: the default-route iface if wireless, else the first wl*
+// entry of /sys/class/net, else the `iface` file of the active wifiid profile. "" if none.
+func wifiIface(fsys fs.FS, defIface string) string {
+	if strings.HasPrefix(defIface, "wl") {
+		return defIface
+	}
+	if ents, err := fs.ReadDir(fsys, "sys/class/net"); err == nil {
+		for _, e := range ents {
+			if strings.HasPrefix(e.Name(), "wl") {
+				return e.Name()
+			}
+		}
+	}
+	if p := activeProfile(fsys); p != "" {
+		if s, ok := readTrim(fsys, path.Join("etc/wifiid-stb/profiles", p, "iface")); ok && s != "" && !strings.ContainsAny(s, "/\\ ") {
+			return s
+		}
+	}
+	return ""
 }
 
 // ReadWifiidState reads /etc/wifiid-stb (paths in fsys have no leading slash).
@@ -118,16 +166,17 @@ func ReadWifiidState(fsys fs.FS, now func() time.Time) *WifiidState {
 		return nil
 	}
 	st := &WifiidState{Paused: exists(fsys, base+"/autologin.paused")}
-	prof, _ := readTrim(fsys, base+"/active_profile")
-	if prof == "" || strings.ContainsAny(prof, "/\\") || strings.Contains(prof, "..") {
+	prof := activeProfile(fsys)
+	if prof == "" {
 		return st
 	}
-	st.Profile = &prof
+	p := limit(prof, 256)
+	st.Profile = &p
 	dir := path.Join(base, "profiles", prof)
-	st.PrimarySSID = readPtr(fsys, dir+"/ssid")
-	st.BackupSSID = readPtr(fsys, dir+"/bk_ssid")
-	st.STBID = readPtr(fsys, dir+"/stb_id")
-	st.Reason = readPtr(fsys, dir+"/backup.reason")
+	st.PrimarySSID = readPtr(fsys, dir+"/ssid", 256)
+	st.BackupSSID = readPtr(fsys, dir+"/bk_ssid", 256)
+	st.STBID = readPtr(fsys, dir+"/stb_id", 256)
+	st.Reason = readPtr(fsys, dir+"/backup.reason", 1024)
 	st.BackupActive = exists(fsys, dir+"/backup.active")
 	st.FailoverActive = exists(fsys, dir+"/failover.active")
 	if s, ok := readTrim(fsys, dir+"/backup.hold"); ok {
@@ -141,26 +190,39 @@ func ReadWifiidState(fsys fs.FS, now func() time.Time) *WifiidState {
 
 func strPtr(s string) *string { return &s }
 
-// LinkOf collects the link object. Returns nil when no default route can be determined.
+// LinkOf collects the link object. It never returns nil: without a default route the route
+// fields are null (the link is down) but the wifiid state is still reported.
 func LinkOf(ctx context.Context, d LinkDeps) *LinkInfo {
-	out, err := d.Run(ctx, "ip", "-4", "route", "show", "default")
-	if err != nil {
-		return nil
+	l := &LinkInfo{}
+	defIface := ""
+	if out, err := d.Run(ctx, "ip", "-4", "route", "show", "default"); err == nil {
+		if iface, metric, ok := ParseDefaultRoute(out); ok {
+			defIface = iface
+			l.DefaultIface = strPtr(limit(iface, 256))
+			l.DefaultMetric = &metric
+			if d.DriverOf != nil {
+				l.Tether = isTetherDriver(d.DriverOf(iface))
+			}
+		}
 	}
-	iface, metric, ok := ParseDefaultRoute(out)
-	if !ok {
-		return nil
+	wifi := wifiIface(d.FS, defIface)
+	switch {
+	case wifi != "":
+		l.Iface = strPtr(limit(wifi, 256))
+	case defIface != "":
+		l.Iface = strPtr(limit(defIface, 256))
 	}
-	l := &LinkInfo{Iface: strPtr(iface), DefaultIface: strPtr(iface), DefaultMetric: &metric}
-	if d.DriverOf != nil {
-		l.Tether = isTetherDriver(d.DriverOf(iface))
+	if defIface != "" {
+		// SSID of the Wi-Fi radio even while a tether/LAN carries the default route; wlan0 is the
+		// conventional name when no wireless interface could be discovered.
+		probe := wifi
+		if probe == "" {
+			probe = "wlan0"
+		}
+		l.SSID = wifiSSID(ctx, d.Run, probe)
+	} else if wifi != "" {
+		l.SSID = wifiSSID(ctx, d.Run, wifi)
 	}
-	// SSID of the Wi-Fi radio: the default iface when wireless, else wlan0 (e.g. while a tether/LAN is primary).
-	wifi := "wlan0"
-	if strings.HasPrefix(iface, "wl") {
-		wifi = iface
-	}
-	l.SSID = wifiSSID(ctx, d.Run, wifi)
 	l.Wifiid = ReadWifiidState(d.FS, d.Now)
 	return l
 }
@@ -168,12 +230,14 @@ func LinkOf(ctx context.Context, d LinkDeps) *LinkInfo {
 func wifiSSID(ctx context.Context, run Runner, iface string) *string {
 	if out, err := run(ctx, "iw", "dev", iface, "link"); err == nil {
 		if s, ok := ParseIwLink(out); ok {
+			s = limit(s, 256)
 			return &s
 		}
 	}
 	if out, err := run(ctx, "nmcli", "-t", "-g", "GENERAL.CONNECTION", "device", "show", iface); err == nil {
 		first, _, _ := strings.Cut(out, "\n")
 		if s := clean(first); s != "" && s != "--" {
+			s = limit(s, 256)
 			return &s
 		}
 	}

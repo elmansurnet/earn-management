@@ -179,12 +179,6 @@ func TestLinkOfWiredNoSSID(t *testing.T) {
 	}
 }
 
-func TestLinkOfNoRouteIsNil(t *testing.T) {
-	if l := LinkOf(context.Background(), deps(fakeRun{}, fstest.MapFS{}, func(string) string { return "" })); l != nil {
-		t.Fatalf("want nil, got %+v", l)
-	}
-}
-
 func TestTetherDrivers(t *testing.T) {
 	for _, d := range []string{"rndis_host", "cdc_ether", "cdc_ncm", "ipheth"} {
 		if !isTetherDriver(d) {

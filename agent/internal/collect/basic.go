@@ -5,10 +5,14 @@ package collect
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Runner runs an external command and returns its stdout.
@@ -78,12 +82,12 @@ func ParseUptime(text string) (int64, error) {
 }
 
 // PublicIP asks each provider in turn; nil when all fail or answer with a non-IP.
-func PublicIP(ctx context.Context, providers []string, get func(url string) (string, error)) *string {
+func PublicIP(ctx context.Context, providers []string, get func(ctx context.Context, url string) (string, error)) *string {
 	for _, p := range providers {
 		if ctx.Err() != nil {
 			return nil
 		}
-		body, err := get(p)
+		body, err := get(ctx, p)
 		if err != nil {
 			continue
 		}
@@ -93,6 +97,29 @@ func PublicIP(ctx context.Context, providers []string, get func(url string) (str
 		}
 	}
 	return nil
+}
+
+// HTTPGetter returns a context-aware GET that requires status 200 and reads at most 64 bytes.
+func HTTPGetter(timeout time.Duration) func(ctx context.Context, url string) (string, error) {
+	client := &http.Client{Timeout: timeout}
+	return func(ctx context.Context, url string) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return "", err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("GET %s: status %d", url, resp.StatusCode)
+		}
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+		return string(b), err
+	}
 }
 
 // LocalIPv4 returns the first IPv4 address of an up, non-loopback interface ("" if none).

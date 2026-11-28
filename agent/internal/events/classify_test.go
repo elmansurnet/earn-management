@@ -3,8 +3,13 @@ package events
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -12,12 +17,12 @@ func TestClassifyLogLine(t *testing.T) {
 	cases := []struct {
 		unit, line, kind string
 	}{
-		{"", "lookup api.earnapp.com: no such host", "dns_fail"},
+		{"earnapp", "lookup api.earnapp.com: no such host", "dns_fail"},
 		{"earnapp", "dial tcp: lookup client.earnapp.com on 1.1.1.1:53: server misbehaving", "dns_fail"},
 		{"earnapp", "Temporary failure in name resolution", "dns_fail"},
-		{"", "Out of memory: Killed process 812 (earnapp) total-vm:123kB", "oom"},
+		{"kernel", "Out of memory: Killed process 812 (earnapp) total-vm:123kB", "oom"},
 		{"kernel", "oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null)", "oom"},
-		{"", "earnapp.service: Stopped", "earnapp_stop"},
+		{"systemd", "earnapp.service: Stopped", "earnapp_stop"},
 		{"systemd", "Stopped earnapp.service - EarnApp.", "earnapp_stop"},
 		{"systemd", "earnapp.service: Failed with result 'exit-code'.", "earnapp_stop"},
 		{"systemd", "earnapp.service: Scheduled restart job, restart counter is at 3.", "earnapp_restart"},
@@ -40,10 +45,16 @@ func TestClassifyLogLine(t *testing.T) {
 
 func TestClassifyUnknown(t *testing.T) {
 	cases := []struct{ unit, line string }{
-		{"", "random chatter 12345"},
-		{"", ""},
+		{"earnapp", "random chatter 12345"},
+		{"earnapp", ""},
 		{"earnapp", "uploaded 12 bytes"},
+		// unknown unit is rejected outright
+		{"", "lookup api.earnapp.com: no such host"},
+		{"", "earnapp.service: Stopped"},
+		{"", "Out of memory: Killed process 812 (earnapp)"},
 		// other units must never be classified through another unit's patterns
+		{"NetworkManager", "lookup api.example.com: no such host"},
+		{"tailscaled", "lookup controlplane.tailscale.com: no such host"},
 		{"sshd", "earnapp.service: Stopped"},
 		{"cron", "lookup api.earnapp.com: no such host and also Out of memory: Killed process 1"},
 		{"sshd", "device (eth0): carrier: link disconnected"},
@@ -54,7 +65,6 @@ func TestClassifyUnknown(t *testing.T) {
 		{"NetworkManager", "device (lo): carrier: link disconnected"},
 		{"NetworkManager", "device (tailscale0): state change: activated -> disconnected"},
 		// near misses
-		{"", "connected to server"},
 		{"systemd", "other.service: Stopped"},
 	}
 	for _, c := range cases {
@@ -64,49 +74,166 @@ func TestClassifyUnknown(t *testing.T) {
 	}
 }
 
-func TestWatchEmitsEvents(t *testing.T) {
-	in := strings.Join([]string{
-		"nothing to see",
-		"lookup api.earnapp.com: no such host",
-		"Out of memory: Killed process 812 (earnapp)",
-		"earnapp.service: Stopped",
-	}, "\n") + "\n"
-	out := make(chan Event, 10)
-	before := time.Now().UnixMilli()
-	Watch(context.Background(), bytes.NewBufferString(in), out)
-	after := time.Now().UnixMilli()
+// jl builds one `journalctl -o json` line.
+func jl(fields map[string]any) string {
+	b, _ := json.Marshal(fields)
+	return string(b) + "\n"
+}
+
+func unitMsg(unit, msg string) string {
+	return jl(map[string]any{"MESSAGE": msg, "_SYSTEMD_UNIT": unit, "__REALTIME_TIMESTAMP": "1700000000123456"})
+}
+
+func kernelMsg(msg string) string {
+	return jl(map[string]any{"MESSAGE": msg, "_TRANSPORT": "kernel", "__REALTIME_TIMESTAMP": "1700000001000000"})
+}
+
+func systemdMsg(msg string) string {
+	return jl(map[string]any{"MESSAGE": msg, "_SYSTEMD_UNIT": "init.scope", "SYSLOG_IDENTIFIER": "systemd",
+		"UNIT": "earnapp.service", "__REALTIME_TIMESTAMP": "1700000002000000"})
+}
+
+func run(t *testing.T, in io.Reader) ([]Event, error) {
+	t.Helper()
+	out := make(chan Event, 50)
+	err := Watch(context.Background(), in, out)
 	close(out)
-	var kinds []string
+	var evs []Event
 	for e := range out {
-		if e.T != "event" || e.TS < before || e.TS > after || e.Detail == "" {
-			t.Fatalf("bad event %+v", e)
-		}
-		kinds = append(kinds, e.Kind)
+		evs = append(evs, e)
 	}
-	if strings.Join(kinds, ",") != "dns_fail,oom,earnapp_stop" {
-		t.Fatalf("kinds %v", kinds)
+	return evs, err
+}
+
+func kinds(evs []Event) string {
+	var k []string
+	for _, e := range evs {
+		k = append(k, e.Kind)
+	}
+	return strings.Join(k, ",")
+}
+
+func TestJournalArgs(t *testing.T) {
+	got := strings.Join(JournalArgs(), " ")
+	want := "-f -n0 -o json --no-pager _TRANSPORT=kernel + _SYSTEMD_UNIT=NetworkManager.service + _SYSTEMD_UNIT=tailscaled.service + _SYSTEMD_UNIT=earnapp.service + UNIT=earnapp.service"
+	if got != want {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestWatchEmitsEventsWithRealUnitsAndTimestamps(t *testing.T) {
+	in := unitMsg("sshd.service", "nothing to see") +
+		unitMsg("earnapp.service", "lookup api.earnapp.com: no such host") +
+		kernelMsg("Out of memory: Killed process 812 (earnapp)") +
+		systemdMsg("earnapp.service: Stopped")
+	restartStopWindow = 0
+	defer func() { restartStopWindow = 10 * time.Second }()
+	evs, err := run(t, strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(evs) != "dns_fail,oom,earnapp_stop" {
+		t.Fatalf("kinds %s", kinds(evs))
+	}
+	if evs[0].TS != 1700000000123 || evs[1].TS != 1700000001000 || evs[0].T != "event" || evs[0].Detail == "" {
+		t.Fatalf("%+v", evs)
+	}
+}
+
+func TestWatchRejectsLinesFromWrongUnits(t *testing.T) {
+	in := unitMsg("NetworkManager.service", "lookup api.example.com: no such host") +
+		unitMsg("tailscaled.service", "lookup controlplane.tailscale.com: no such host") +
+		jl(map[string]any{"MESSAGE": "lookup api.earnapp.com: no such host", "SYSLOG_IDENTIFIER": "myscript"}) +
+		unitMsg("earnapp.service", "Out of memory: Killed process 1 (x)")
+	evs, err := run(t, strings.NewReader(in))
+	if err != nil || len(evs) != 0 {
+		t.Fatalf("%v %v", evs, err)
+	}
+}
+
+func TestWatchMessageByteArray(t *testing.T) {
+	var arr []int
+	for _, b := range []byte("lookup api.earnapp.com: no such host") {
+		arr = append(arr, int(b))
+	}
+	in := jl(map[string]any{"MESSAGE": arr, "_SYSTEMD_UNIT": "earnapp.service"})
+	evs, _ := run(t, strings.NewReader(in))
+	if kinds(evs) != "dns_fail" {
+		t.Fatalf("%v", evs)
+	}
+}
+
+func TestWatchSkipsGarbageAndOversizedLines(t *testing.T) {
+	huge := `{"MESSAGE":"` + strings.Repeat("x", 1200*1024) + `","_SYSTEMD_UNIT":"earnapp.service"}` + "\n"
+	in := "not json\n" + huge + unitMsg("earnapp.service", "lookup api.earnapp.com: no such host")
+	evs, err := run(t, strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(evs) != "dns_fail" {
+		t.Fatalf("%v", evs)
+	}
+}
+
+func TestWatchReturnsReadError(t *testing.T) {
+	boom := errors.New("boom")
+	in := io.MultiReader(strings.NewReader(unitMsg("earnapp.service", "lookup a: no such host")), iotest.ErrReader(boom))
+	evs, err := run(t, in)
+	if !errors.Is(err, boom) || kinds(evs) != "dns_fail" {
+		t.Fatalf("%v %v", evs, err)
 	}
 }
 
 func TestWatchDebouncesSameKind(t *testing.T) {
-	in := "lookup a: no such host\nlookup b: no such host\n"
-	out := make(chan Event, 10)
-	Watch(context.Background(), bytes.NewBufferString(in), out)
-	close(out)
-	n := 0
-	for range out {
-		n++
+	in := unitMsg("earnapp.service", "lookup a: no such host") + unitMsg("earnapp.service", "lookup b: no such host")
+	evs, _ := run(t, strings.NewReader(in))
+	if len(evs) != 1 {
+		t.Fatalf("want 1 event, got %d", len(evs))
 	}
-	if n != 1 {
-		t.Fatalf("want 1 event, got %d", n)
+}
+
+func TestWatchRestartSuppressesStop(t *testing.T) {
+	restartStopWindow = 200 * time.Millisecond
+	defer func() { restartStopWindow = 10 * time.Second }()
+	restart := systemdMsg("earnapp.service: Scheduled restart job, restart counter is at 1.")
+	stop := systemdMsg("earnapp.service: Stopped")
+	for name, in := range map[string]string{"restart then stop": restart + stop, "stop then restart": stop + restart} {
+		evs, _ := run(t, strings.NewReader(in))
+		if kinds(evs) != "earnapp_restart" {
+			t.Errorf("%s: got %s", name, kinds(evs))
+		}
 	}
+	evs, _ := run(t, strings.NewReader(stop))
+	if kinds(evs) != "earnapp_stop" {
+		t.Errorf("lone stop must still be reported, got %s", kinds(evs))
+	}
+}
+
+func TestWatchLonePendingStopFlushedAfterWindow(t *testing.T) {
+	restartStopWindow = 50 * time.Millisecond
+	defer func() { restartStopWindow = 10 * time.Second }()
+	pr, pw := io.Pipe()
+	out := make(chan Event, 5)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go Watch(ctx, pr, out)
+	fmt.Fprint(pw, systemdMsg("earnapp.service: Stopped"))
+	select {
+	case e := <-out:
+		if e.Kind != "earnapp_stop" {
+			t.Fatal(e.Kind)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pending stop never flushed")
+	}
+	pw.Close()
 }
 
 func TestWatchStopsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	out := make(chan Event, 1)
-	Watch(ctx, bytes.NewBufferString("lookup a: no such host\n"), out)
+	Watch(ctx, bytes.NewBufferString(unitMsg("earnapp.service", "lookup a: no such host")), out)
 	if len(out) != 0 {
 		t.Fatal("event after cancel")
 	}
@@ -115,7 +242,11 @@ func TestWatchStopsOnCancel(t *testing.T) {
 func TestPollTransitions(t *testing.T) {
 	states := []bool{true, true, false, false, true}
 	i := 0
-	probe := func(context.Context) bool { s := states[i]; i++; return s }
+	probe := func(context.Context) bool {
+		s := states[min(i, len(states)-1)]
+		i++
+		return s
+	}
 	out := make(chan Event, 10)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

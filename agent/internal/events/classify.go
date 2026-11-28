@@ -8,7 +8,7 @@ import (
 
 type rule struct {
 	kind  string
-	units map[string]bool // allowed units; "" = unknown unit (journalctl -o cat carries none)
+	units map[string]bool // allowed units (see unitOf); an unknown unit ("") matches nothing
 	re    *regexp.Regexp
 }
 
@@ -21,9 +21,9 @@ func set(u ...string) map[string]bool {
 }
 
 var (
-	unitsSystemd = set("", "systemd")
-	unitsNM      = set("", "NetworkManager")
-	unitsTS      = set("", "tailscaled")
+	unitsSystemd = set("systemd")
+	unitsNM      = set("NetworkManager")
+	unitsTS      = set("tailscaled")
 
 	// Interfaces that are not the uplink and would only produce noise.
 	ignoredDev = regexp.MustCompile(`device \((lo|tailscale0|docker\d*|veth\w*|br-\w+)\)`)
@@ -31,8 +31,8 @@ var (
 
 // Order matters only between rules with overlapping units; patterns are anchored to distinctive text.
 var rules = []rule{
-	{"oom", set("", "kernel", "systemd", "systemd-oomd"), regexp.MustCompile(`Out of memory: Kill(ed)? process \d+|oom-kill:|invoked oom-killer`)},
-	{"dns_fail", set("", "earnapp"), regexp.MustCompile(`no such host|Temporary failure in name resolution|lookup [^ ]+ on [^ ]+: server misbehaving`)},
+	{"oom", set("kernel", "systemd", "systemd-oomd"), regexp.MustCompile(`Out of memory: Kill(ed)? process \d+|oom-kill:|invoked oom-killer`)},
+	{"dns_fail", set("earnapp"), regexp.MustCompile(`no such host|Temporary failure in name resolution|lookup [^ ]+ on [^ ]+: server misbehaving`)},
 	{"earnapp_restart", unitsSystemd, regexp.MustCompile(`earnapp\.service: Scheduled restart job`)},
 	{"earnapp_stop", unitsSystemd, regexp.MustCompile(`earnapp\.service: (Stopped|Deactivated successfully|Failed with result)|Stopped earnapp\.service`)},
 	{"link_down", unitsNM, regexp.MustCompile(`device \([^)]+\): (carrier: link disconnected|state change: \w[\w-]* -> (disconnected|unavailable))`)},

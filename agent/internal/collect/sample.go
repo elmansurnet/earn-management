@@ -31,7 +31,8 @@ const publicIPTTL = 5 * time.Minute
 type Collector struct {
 	FS        fs.FS // rooted at "/"
 	Run       Runner
-	Get       func(url string) (string, error)
+	Get       func(ctx context.Context, url string) (string, error)
+	Now       func() time.Time // clock for caching/back-off (default time.Now)
 	Providers []string
 	LocalIP   func() string
 	DriverOf  func(iface string) string
@@ -41,10 +42,11 @@ type Collector struct {
 	havePrev            bool
 	pubIP               *string
 	pubAt               time.Time
+	pubFailUntil        time.Time
 }
 
 // NewCollector returns a Collector for the real host.
-func NewCollector(providers []string, get func(string) (string, error)) *Collector {
+func NewCollector(providers []string, get func(context.Context, string) (string, error)) *Collector {
 	return &Collector{FS: os.DirFS("/"), Run: ExecRunner, Get: get, Providers: providers, LocalIP: LocalIPv4, DriverOf: SysfsDriverOf}
 }
 
@@ -64,7 +66,7 @@ func (c *Collector) read(name string) string {
 
 // Sample takes one measurement. Failing sources give zero values / nil, never an error.
 func (c *Collector) Sample(ctx context.Context) Sample {
-	s := Sample{T: "sample", TS: time.Now().UnixMilli()}
+	s := Sample{T: "sample", TS: c.clock().UnixMilli()}
 
 	if idle, total, err := ParseProcStat(c.read("proc/stat")); err == nil {
 		c.mu.Lock()
@@ -100,16 +102,40 @@ func (c *Collector) Sample(ctx context.Context) Sample {
 	return s
 }
 
-func (c *Collector) publicIP(ctx context.Context) *string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.pubIP != nil && time.Since(c.pubAt) < publicIPTTL {
-		return c.pubIP
+const publicIPBackoff = 60 * time.Second
+
+func (c *Collector) clock() time.Time {
+	if c.Now != nil {
+		return c.Now()
 	}
-	ip := PublicIP(ctx, c.Providers, c.Get)
-	if ip != nil {
-		c.pubIP, c.pubAt = ip, time.Now()
+	return time.Now()
+}
+
+// publicIP returns the cached IP (at most publicIPTTL old); after all providers fail it does not
+// try again for publicIPBackoff. The network call runs without holding c.mu.
+func (c *Collector) publicIP(ctx context.Context) *string {
+	now := c.clock()
+	c.mu.Lock()
+	if c.pubIP != nil && now.Sub(c.pubAt) < publicIPTTL {
+		ip := c.pubIP
+		c.mu.Unlock()
 		return ip
 	}
-	return nil
+	if now.Before(c.pubFailUntil) {
+		c.mu.Unlock()
+		return nil
+	}
+	c.mu.Unlock()
+
+	ip := PublicIP(ctx, c.Providers, c.Get)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ip == nil {
+		c.pubIP = nil
+		c.pubFailUntil = c.clock().Add(publicIPBackoff)
+		return nil
+	}
+	c.pubIP, c.pubAt, c.pubFailUntil = ip, c.clock(), time.Time{}
+	return ip
 }
