@@ -5,7 +5,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOSTS_FILE="" SERVER="" TOKEN_FILE="" BINARY="$SCRIPT_DIR/../dist/earnapp-agent-linux-arm64"
-RUSER=root JOBS=3 TIMEOUT=180 DRY=0 TS=0 REINSTALL=0
+RUSER=root JOBS=3 TIMEOUT=180 DRY=0 TS=0 REINSTALL=0 RESET=0 KEEP=0
+# EARNAPP_FLEET_SKIP_PERM_CHECK=1 skips ONLY the token-file permission check. It exists for check.sh
+# (Windows filesystems ignore chmod); never set it in real use.
 TOKEN=""
 
 usage() {
@@ -25,11 +27,18 @@ Options:
   --user NAME        SSH user on the STBs (default: root; other users need passwordless sudo)
   --jobs N           how many STBs in parallel, 1-10 (default 3)
   --timeout SEC      time limit per ssh/scp step, 10-3600 (default 180)
-  --tailscale        use `tailscale ssh` instead of ssh/scp
+  --tailscale        use `tailscale ssh` instead of ssh/scp. If your Tailscale ACL has an SSH rule with action
+                     "check", every connection waits for a browser re-authentication and runs into --timeout;
+                     for the STB tag use action "accept" (users: owner, dst: tag:stb) in the ACL.
   --reinstall        also reinstall STBs where the agent is already active (default: skip them,
                      because a reinstall needs a re-enroll from the dashboard)
+  --reset-state      pass --reset-state to install.sh: delete the STB's saved per-STB token so it must be
+                     enrolled again (needs the owner's "Izinkan enroll ulang" in the dashboard first)
   --dry-run          print the plan (token masked) and run NO ssh/scp/tailscale
   -h, --help         show this help
+
+Notes: the token-file permission check needs GNU or BSD stat (Linux/VPS/macOS). Duplicate station names in
+the hosts file are refused. When a host fails, its masked log is kept and the path is printed.
 
 Exit code: 0 when every host is OK (or skipped), 1 when at least one host failed, 2 for bad input.
 USAGE
@@ -49,6 +58,7 @@ while [ $# -gt 0 ]; do
     --timeout) need_val "$1" $#; TIMEOUT="$2"; shift 2 ;;
     --tailscale) TS=1; shift ;;
     --reinstall) REINSTALL=1; shift ;;
+    --reset-state) RESET=1; REINSTALL=1; shift ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
@@ -75,12 +85,14 @@ user_re='^[a-z_][a-z0-9_-]{0,31}$'
 
 # ---- token file (same rules as install.sh) ----
 [ -f "$TOKEN_FILE" ] || die "token file not found: $TOKEN_FILE"
-perm="$(stat -c '%a' "$TOKEN_FILE" 2>/dev/null || echo 777)"
+perm="$(stat -c '%a' "$TOKEN_FILE" 2>/dev/null || stat -f '%Lp' "$TOKEN_FILE" 2>/dev/null || echo 777)"
 perm="${perm: -3}"
-if [ $(( 8#$perm & 8#044 )) -ne 0 ]; then
+if [ "${EARNAPP_FLEET_SKIP_PERM_CHECK:-0}" = 1 ]; then
+  :
+elif [ $(( 8#$perm & 8#044 )) -ne 0 ]; then
   die "token file $TOKEN_FILE is group/world readable (mode $perm); run: chmod 600 $TOKEN_FILE"
 fi
-if [ $(( 8#$perm & 8#022 )) -ne 0 ]; then
+if [ "${EARNAPP_FLEET_SKIP_PERM_CHECK:-0}" != 1 ] && [ $(( 8#$perm & 8#022 )) -ne 0 ]; then
   die "token file $TOKEN_FILE is group/world writable (mode $perm); run: chmod 600 $TOKEN_FILE"
 fi
 IFS= read -r TOKEN < "$TOKEN_FILE" || true
@@ -103,6 +115,9 @@ while IFS= read -r line || [ -n "$line" ]; do
   [ -n "$s" ] || s="$h"
   if ! [[ "$h" =~ $host_re ]]; then echo "install-fleet.sh: $HOSTS_FILE line $lineno: invalid hostname" >&2; bad=1; continue; fi
   if ! [[ "$s" =~ $station_re ]]; then echo "install-fleet.sh: $HOSTS_FILE line $lineno: invalid station name (use A-Z a-z 0-9 . _ -, max 64)" >&2; bad=1; continue; fi
+  for prev in "${STATION_LIST[@]:-}"; do
+    if [ "$prev" = "$s" ]; then echo "install-fleet.sh: $HOSTS_FILE line $lineno: duplicate station name '$s'" >&2; bad=1; fi
+  done
   HOST_LIST+=("$h"); STATION_LIST+=("$s")
 done < "$HOSTS_FILE"
 [ "$bad" -eq 0 ] || die "fix the hosts file and run again (nothing was done)"
@@ -112,6 +127,7 @@ INSTALL_SH="$SCRIPT_DIR/install.sh"
 UNIT_FILE="$SCRIPT_DIR/earnapp-agent.service"
 SKIP_FLAG="--skip-if-installed"
 [ "$REINSTALL" -eq 0 ] || SKIP_FLAG=""
+[ "$RESET" -eq 0 ] || SKIP_FLAG="--reset-state"
 
 # ---- dry run ----
 if [ "$DRY" -eq 1 ]; then
@@ -123,7 +139,7 @@ if [ "$DRY" -eq 1 ]; then
     echo "[dry-run] ${HOST_LIST[$i]} (station ${STATION_LIST[$i]}):"
     echo "            1. create a private temp dir on the STB"
     echo "            2. copy earnapp-agent-linux-arm64, install.sh, earnapp-agent.service into it"
-    echo "            3. run install.sh --server $SERVER --token-file <temp>/token --station ${STATION_LIST[$i]} ${SKIP_FLAG} (TOKEN=*** sent over stdin into a 0600 file)"
+    echo "            3. run install.sh --server $SERVER --token-file <temp>/token --station ${STATION_LIST[$i]} ${SKIP_FLAG} ($([ "$RESET" -eq 1 ] && echo 'state dihapus' || echo 'state dipertahankan')) (TOKEN=*** sent over stdin into a 0600 file)"
     echo "            4. delete the temp dir"
   done
   echo "[dry-run] nothing was executed."
@@ -138,7 +154,8 @@ if [ "$TS" -eq 1 ]; then command -v tailscale >/dev/null 2>&1 || die "tailscale 
 fi
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+chmod 700 "$WORK"
+trap '[ "$KEEP" -eq 1 ] || rm -rf "$WORK"' EXIT
 
 if command -v timeout >/dev/null 2>&1; then
   tmo() { timeout "$TIMEOUT" "$@"; }
@@ -184,10 +201,13 @@ bash install.sh --server '$SERVER' --token-file token --station '$station' --bin
 }
 
 run_host() { # run_host INDEX
-  local i="$1" host="${HOST_LIST[$1]}" station="${STATION_LIST[$1]}" log="$WORK/log.$1" rc=0 msg
+  local masked i="$1" host="${HOST_LIST[$1]}" station="${STATION_LIST[$1]}" log="$WORK/log.$1" rc=0 msg
   deploy_host "$host" "$station" >"$log" 2>&1 || rc=$?
+  masked="$(cat "$log" 2>/dev/null || true)"
+  masked="${masked//$TOKEN/***}"
+  printf '%s
+' "$masked" > "$log"
   msg="$(tail -n 1 "$log" 2>/dev/null || true)"
-  msg="${msg//$TOKEN/***}"
   if [ "$rc" -eq 0 ]; then
     if grep -q 'sudah terpasang' "$log" 2>/dev/null || grep -q 'already installed' "$log" 2>/dev/null; then
       printf 'OK\t%s\t%s\t%s\n' "$host" "$station" "dilewati (agen sudah terpasang)" > "$WORK/res.$i"
@@ -217,8 +237,16 @@ for i in "${!HOST_LIST[@]}"; do
     st=GAGAL h="${HOST_LIST[$i]}" s="${STATION_LIST[$i]}" m="tidak ada hasil"
   fi
   printf '%-6s %-32s %-20s %s\n' "$st" "$h" "$s" "$m"
-  if [ "$st" = OK ]; then ok=$((ok + 1)); else fail=$((fail + 1)); fi
+  if [ "$st" = OK ]; then ok=$((ok + 1)); else
+    fail=$((fail + 1))
+    echo "       --- 8 baris terakhir log $h (token disamarkan) ---"
+    tail -n 8 "$WORK/log.$i" 2>/dev/null | sed 's/^/       | /' || true
+  fi
 done
 echo
 echo "Ringkasan: $ok OK, $fail GAGAL dari ${#HOST_LIST[@]} STB."
+if [ "$fail" -gt 0 ]; then
+  KEEP=1
+  echo "Log per host disimpan di: $WORK   (log.N sesuai urutan di hosts file; hapus bila sudah selesai)"
+fi
 [ "$fail" -eq 0 ]

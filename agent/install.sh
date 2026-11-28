@@ -2,7 +2,7 @@
 # Installs the EarnApp Management agent on an STB (arm64, systemd).
 set -euo pipefail
 
-SERVER="" TOKEN="" TOKEN_FILE="" STATION="" BINARY="" DRY=0 SKIP=0
+SERVER="" TOKEN="" TOKEN_FILE="" STATION="" BINARY="" DRY=0 SKIP=0 RESET=0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE=/etc/earnapp-agent.env
 STATE_DIR=/etc/earnapp-agent      # the agent saves its per-STB token here (state, mode 600)
@@ -25,6 +25,8 @@ Required:
 Options:
   --binary PATH    arm64 agent binary (default: ./earnapp-agent-linux-arm64 next to this script)
   --skip-if-installed  exit 0 without changing anything when the agent is already installed and active
+  --reset-state    delete the saved per-STB token (/etc/earnapp-agent/state) so the agent enrolls again with the
+                   enroll token (use for deliberate re-enrollment). Default: a reinstall KEEPS the state.
   --dry-run        print what would be done; change nothing (works as non-root)
   -h, --help       show this help
 USAGE
@@ -41,6 +43,7 @@ while [ $# -gt 0 ]; do
     --binary) [ $# -ge 2 ] || die "--binary needs a value"; BINARY="$2"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --skip-if-installed) SKIP=1; shift ;;
+    --reset-state) RESET=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
   esac
@@ -87,6 +90,7 @@ if [ "$DRY" -eq 1 ]; then
   echo "SERVER_URL=$SERVER"
   echo "TOKEN=***"
   echo "STATION=$STATION"
+  if [ "$RESET" -eq 1 ]; then echo "[dry-run] state dihapus ($STATE_DIR/state removed: the agent enrolls again)"; else echo "[dry-run] state dipertahankan ($STATE_DIR/state kept if present: no re-enroll needed)"; fi
   [ "$SKIP" -eq 0 ] || echo "[dry-run] --skip-if-installed: would exit 0 if $BIN_DEST exists and earnapp-agent is active"
   [ -x /usr/local/bin/wifiid-stb ] || echo "[dry-run] warning: /usr/local/bin/wifiid-stb not found on this machine (install-wifiid-stb.sh not run yet?)"
   echo "[dry-run] would install $SCRIPT_DIR/earnapp-agent.service -> $UNIT_DEST"
@@ -107,9 +111,11 @@ fi
 [ -f "$SCRIPT_DIR/earnapp-agent.service" ] || die "earnapp-agent.service not found next to install.sh"
 
 install -m 755 "$BINARY" "$BIN_DEST"
-# A (re)install enrolls again with the enroll token: drop any per-STB token saved by a previous agent.
+# A reinstall KEEPS the per-STB token (state) so no re-enroll is needed; --reset-state drops it on purpose.
 install -d -m 700 "$STATE_DIR" "$QUEUE_DIR"
-rm -f "$STATE_DIR/state" "$QUEUE_DIR/token"
+if [ "$RESET" -eq 1 ]; then
+  rm -f "$STATE_DIR/state" "$QUEUE_DIR/token"
+fi
 (
   umask 077
   tmp="$(mktemp "${ENV_FILE}.XXXXXX")"

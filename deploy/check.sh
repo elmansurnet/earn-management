@@ -332,6 +332,77 @@ if [ -z "$GP" ]; then fail "guide: preset table has rows"; else
 fi
 if grep -Eq 'scrypt[$][0-9]+[$][0-9]+[$][0-9]+[$][0-9a-f]{16,}' $G 2>/dev/null; then fail "guide: contains a real-looking scrypt hash"; else pass "guide: no real-looking scrypt hash"; fi
 check "deploy/README points to guide" has deploy/README.md 'docs/PANDUAN-DEPLOYMENT\.md'
+
+# ---- Task 21 fix round 1 ----
+# install.sh: state kept by default, wiped only with --reset-state
+check "install.sh --help shows --reset-state" bash -c "bash $I --help | grep -q -- --reset-state"
+OUT=$(bash $I --dry-run --server ws://100.64.0.1:3000/agent --token TOK --station stb-01 2>&1)
+if echo "$OUT" | grep -q 'state dipertahankan'; then pass "install.sh dry-run: state dipertahankan (default)"; else fail "install.sh dry-run: state dipertahankan (default)"; fi
+OUT=$(bash $I --dry-run --reset-state --server ws://100.64.0.1:3000/agent --token TOK --station stb-01 2>&1)
+if echo "$OUT" | grep -q 'state dihapus'; then pass "install.sh dry-run --reset-state: state dihapus"; else fail "install.sh dry-run --reset-state: state dihapus"; fi
+check "install.sh: rm state only under RESET" bash -c "grep -B2 'rm -f .*STATE_DIR/state' $I | grep -q 'RESET'"
+check "fleet --help shows --reset-state" bash -c "bash $F --help | grep -q -- --reset-state"
+check "fleet: documents tailscale ssh check policy / ACL accept" bash -c "bash $F --help | grep -qi 'accept'"
+check "fleet: test-only perm bypass env documented" has $F 'EARNAPP_FLEET_SKIP_PERM_CHECK'
+# fleet: non-vacuous token handling + diagnosability (runs on Windows too via the test-only bypass)
+FT=$(mktemp -d); mkdir -p "$FT/bin"
+cat > "$FT/bin/ssh" <<STUB
+#!/bin/sh
+echo "\$*" >> "$FT/argv.log"
+if [ -n "\${STUB_FAIL:-}" ]; then echo "Permission denied (publickey)." >&2; exit 255; fi
+case "\$*" in *mktemp*) echo /tmp/earnapp-fleet.test; exit 0;; esac
+cat >> "$FT/stdin.log"
+exit 0
+STUB
+printf '#!/bin/sh\necho "scp $*" >> "%s/argv.log"\nexit 0\n' "$FT" > "$FT/bin/scp"
+cp "$FT/bin/scp" "$FT/bin/tailscale"; chmod +x "$FT/bin/ssh" "$FT/bin/scp" "$FT/bin/tailscale"
+printf 'stb-01\nstb-02,Rumah-A\n' > "$FT/hosts"
+printf 'stb-01\nstb-02,stb-01\n' > "$FT/hosts-dup"
+printf 'fakebinary' > "$FT/b"
+FS2=FleetSecr3tTok2; printf '%s\n' "$FS2" > "$FT/tok"
+FA=(--server ws://100.64.0.1:3000/agent --token-file "$FT/tok" --binary "$FT/b")
+if [ -x "$FT/bin/ssh" ]; then
+  OUT=$(PATH="$FT/bin:$PATH" EARNAPP_FLEET_SKIP_PERM_CHECK=1 bash $F --hosts "$FT/hosts" --jobs 2 --timeout 30 "${FA[@]}" 2>&1 < /dev/null); RC=$?
+  if [ $RC -eq 0 ] && echo "$OUT" | grep -q 'OK'; then pass "fleet (succeeding stubs): exit 0 and OK rows"; else fail "fleet (succeeding stubs): exit 0 and OK rows (rc=$RC)"; fi
+  if [ -s "$FT/stdin.log" ] && grep -q "$FS2" "$FT/stdin.log"; then pass "fleet: token travels over ssh stdin"; else fail "fleet: token travels over ssh stdin"; fi
+  if [ -s "$FT/argv.log" ] && ! grep -q "$FS2" "$FT/argv.log" && ! echo "$OUT" | grep -q "$FS2"; then pass "fleet: token in NO argv and not in output (non-vacuous)"; else fail "fleet: token in NO argv and not in output"; fi
+  if grep -q 'umask 077' "$FT/stdin.log" && grep -q -- '--skip-if-installed' "$FT/stdin.log"; then pass "fleet: remote script uses umask 077 and --skip-if-installed"; else fail "fleet: remote script uses umask 077 and --skip-if-installed"; fi
+  : > "$FT/stdin.log"
+  OUT=$(PATH="$FT/bin:$PATH" EARNAPP_FLEET_SKIP_PERM_CHECK=1 bash $F --hosts "$FT/hosts" --reset-state "${FA[@]}" 2>&1 < /dev/null)
+  if grep -q -- '--reset-state' "$FT/stdin.log"; then pass "fleet: --reset-state passed to install.sh"; else fail "fleet: --reset-state passed to install.sh"; fi
+  OUT=$(PATH="$FT/bin:$PATH" EARNAPP_FLEET_SKIP_PERM_CHECK=1 STUB_FAIL=1 bash $F --hosts "$FT/hosts" --timeout 30 "${FA[@]}" 2>&1 < /dev/null); RC=$?
+  if [ $RC -ne 0 ] && echo "$OUT" | grep -q 'Permission denied (publickey)'; then pass "fleet: failure shows the host's real error lines"; else fail "fleet: failure shows the host's real error lines"; fi
+  LD=$(echo "$OUT" | sed -n 's/^Log per host disimpan di: \([^ ]*\).*/\1/p' | head -1)
+  if [ -n "$LD" ] && [ -d "$LD" ] && ! grep -rq "$FS2" "$LD"; then pass "fleet: failure keeps masked per-host logs dir"; else fail "fleet: failure keeps masked per-host logs dir"; fi
+  [ -z "$LD" ] || rm -rf "$LD"
+  OUT=$(PATH="$FT/bin:$PATH" EARNAPP_FLEET_SKIP_PERM_CHECK=1 bash $F --dry-run --hosts "$FT/hosts-dup" "${FA[@]}" 2>&1 < /dev/null); RC=$?
+  if [ $RC -eq 2 ] && echo "$OUT" | grep -qi 'duplicate'; then pass "fleet: duplicate station names rejected (exit 2)"; else fail "fleet: duplicate station names rejected (exit 2) (rc=$RC)"; fi
+else
+  skip "fleet stub tests (stubs not executable)"
+fi
+rm -rf "$FT"
+# guide: fixes
+check "guide: aaPanel static regex locations warning" has $G 'location ~'
+check "guide: halaman putih / 404 .js .css box" has $G 'halaman putih'
+check "guide: identity order tailscale up --hostname" has $G 'tailscale up --hostname'
+check "guide: ssh-keygen -R" has $G 'ssh-keygen -R'
+check "guide: accept-new explained" has $G 'accept-new'
+check "guide: --reset-state" has $G '\-\-reset-state'
+check "guide: /etc/earnapp-agent/update.sh" has $G '/etc/earnapp-agent/update\.sh'
+check "guide: ip_forward for exit node" has $G 'net\.ipv4\.ip_forward'
+check "guide: tailscale set --advertise-exit-node" has $G 'tailscale set --advertise-exit-node'
+check "guide: build writes ../dist directly" has $G 'go build -o \.\./dist/earnapp-agent-linux-arm64 \./cmd/agent'
+check "guide: ufw enable y prompt" has $G 'ketik .y.'
+check "guide: no stale 'jalankan 4.1 dulu'" bash -c "! grep -q 'jalankan 4.1 dulu' $G"
+check "PANDUAN-STB: identity before tailscale up" bash -c "awk '/identity/ && !a {a=NR} /tailscale up --hostname/ && !b {b=NR} END {exit !(a && b && a<=b)}' docs/PANDUAN-STB.md"
+check "guide: identity before tailscale up (chapter 11)" bash -c "awk '/stb-net-setup identity/ && !a {a=NR} /tailscale up --hostname/ && !b {b=NR} END {exit !(a && b && a<b)}' $G"
+# preset labels must match PRESETS
+BADL=""
+for p in $GP; do
+  LBL=$(grep -E "^\|[[:space:]]*\`$p\`" $G | head -1 | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/, "", $3); print $3}')
+  grep -qF "name: '$p', label: '$LBL'" $PT 2>/dev/null && [ -n "$LBL" ] || BADL="$BADL $p"
+done
+if [ -z "$BADL" ]; then pass "guide: preset labels match PRESETS"; else fail "guide: preset label mismatch:$BADL"; fi
 echo
 if [ "$FAILS" -gt 0 ]; then echo "RESULT: $FAILS FAIL"; exit 1; fi
 echo "RESULT: all checks passed"

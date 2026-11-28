@@ -4,6 +4,8 @@ Panduan ini untuk Anda yang **belum pernah** mengatur server, Nginx, Apache, ata
 
 Panduan ini adalah panduan utama. Berkas teknis ringkas `deploy/README.md` tetap ada sebagai referensi cepat dan isinya sejalan dengan panduan ini. Ringkasan satu halaman untuk teknisi yang hanya memasang STB ada di `docs/PANDUAN-STB.md`.
 
+> **Konvensi perintah:** semua perintah di panduan ini ditulis dengan `sudo`. Jika Anda login sebagai `root` (prompt `#`), `sudo` boleh dihilangkan; jika memakai user biasa, biarkan `sudo`. Perintah tanpa `sudo` (mis. `npm ci`, `cp .env.example .env`) dijalankan di folder yang sama dengan hak yang cukup: bila ragu, awali dengan `sudo` atau jalankan sebagai root.
+
 > Tanda `<...>` (mis. `<DOMAIN>`, `<TAILSCALE_IP>`) berarti: **ganti seluruh tanda itu** dengan nilai Anda sendiri, tanpa kurung sudut. Jangan pernah menempelkan rahasia asli ke chat, screenshot, atau repositori.
 
 ## Daftar isi
@@ -130,7 +132,7 @@ Perintah kedua mencetak sebuah tautan; buka di browser dan login Tailscale.
 sudo tailscale set --operator=earnapp-mgmt
 tailscale ip -4
 ```
-Baris pertama memberi user server hak mengendalikan Tailscale (dibutuhkan jalur darurat). Baris kedua mencetak IP Tailscale VPS: **catat sebagai `<TAILSCALE_IP>`**. (Jika user `earnapp-mgmt` belum ada, jalankan 4.1 dulu lalu kembali ke baris ini.)
+Baris pertama memberi user server hak mengendalikan Tailscale (dibutuhkan jalur darurat). Baris kedua mencetak IP Tailscale VPS: **catat sebagai `<TAILSCALE_IP>`**. (Jika user `earnapp-mgmt` belum ada, jalankan 3.5 dulu lalu kembali ke baris ini.)
 
 Hasil yang benar: angka seperti `100.101.102.103`.
 
@@ -158,6 +160,7 @@ sudo ufw allow in on tailscale0 to any port 6080 proto tcp
 sudo ufw enable
 sudo ufw status numbered
 ```
+`ufw enable` bertanya `Command may disrupt existing ssh connections. Proceed with operation (y|n)?`: ketik `y` lalu Enter. **Sebelum** `ufw enable`, izinkan juga (a) port SSH Anda bila bukan 22 (`sudo ufw allow <PORT_SSH>/tcp`) dan (b) port panel aaPanel bila Anda mengakses panel dari luar (lihat nomor port di aaPanel -> Settings; izinkan hanya dari IP Anda: `sudo ufw allow from <IP_RUMAH_ANDA> to any port <PORT_PANEL> proto tcp`), kalau tidak Anda terkunci dari VPS/panel.
 Hasil yang benar: daftar aturan berisi 22, banyak baris 80,443 dari IP Cloudflare, dan 3000/6080 di `tailscale0`.
 
 > **Jika gagal:** loop tidak mengeluarkan apa pun = `curl` gagal (cek internet VPS). Daftar IP Cloudflare berubah sesekali: ulangi loop itu tiap beberapa bulan. Catatan: port yang dipublikasi Docker bisa melewati ufw, itu sebabnya `docker-compose.yml` hanya mengikat ke `127.0.0.1` dan IP Tailscale.
@@ -204,7 +207,7 @@ Mengunci kode supaya hanya root yang bisa mengubah.
 ```bash
 cd /opt/earnapp-management/server && node dist/cli/gen-auth.js
 ```
-Hasil yang benar: stdout `ADMIN_PASSWORD_HASH=scrypt$...` dan `TOTP_SECRET=...`; di stderr ada tautan `otpauth://...`. Catat `<TOTP_SECRET>` dan tambahkan ke aplikasi authenticator (pindai QR dari tautan itu atau masukkan kode manual).
+Hasil yang benar: stdout `ADMIN_PASSWORD_HASH=scrypt$...` dan `TOTP_SECRET=...`; di stderr ada tautan `otpauth://...`. Catat `<TOTP_SECRET>` dan tambahkan ke aplikasi authenticator (`gen-auth` mencetak URI teks `otpauth://...`, **bukan** gambar QR: ketik `<TOTP_SECRET>` secara manual di aplikasi authenticator, pilih "masukkan kunci setup"; atau, bila `qrencode` terpasang, `qrencode -t ansiutf8 '<URI_OTPAUTH>'` menampilkan QR di terminal).
 
 > **Jika gagal:** `password must be at least 12 characters` = pakai password minimal 12 karakter. `Cannot find module` = ulangi build 4.2.
 
@@ -287,7 +290,7 @@ Aturan umum (semua bagian): jalur `/live`, `/terminal/`, `/breakglass/` (dan `/a
 
 ### Bagian A: aaPanel + Nginx
 
-**Versi klik demi klik** (tampilan aaPanel bisa sedikit berbeda antar versi; nama menunya sama):
+**Versi klik demi klik** (tampilan dan nama menu aaPanel bisa berbeda antar versi; cari menu yang paling mirip):
 
 1. Buka aaPanel di browser, masuk.
 2. Menu kiri **Website** -> tombol **Add site**.
@@ -298,7 +301,8 @@ Aturan umum (semua bagian): jalur `/live`, `/terminal/`, `/breakglass/` (dan `/a
    echo 'upstream earnapp_mgmt { server <TAILSCALE_IP>:3000; }' | sudo tee /www/server/panel/vhost/nginx/earnapp_upstream.conf
    ```
    Ini mendefinisikan nama `earnapp_mgmt` di level `http` (aaPanel memuat semua `*.conf` di folder itu). Alternatif lewat panel: **App Store -> Nginx -> Settings -> Config Modification**, tambahkan baris `upstream ...` di dalam blok `http { ... }`.
-6. Kembali ke **Website** -> `<DOMAIN>` -> tab **Config**. Cari blok `server { ... }`. Tempel **seluruh isi** `deploy/nginx-aapanel.conf` di dalam blok itu (sebelum baris `}` penutup, dan hapus `location /` bawaan bila ada yang bentrok). Klik **Save**.
+6. Kembali ke **Website** -> `<DOMAIN>` -> tab **Config**. Cari blok `server { ... }`. Tempel **seluruh isi** `deploy/nginx-aapanel.conf` di dalam blok itu (sebelum baris `}` penutup). Klik **Save**.
+   **PENTING, lakukan sebelum Save:** pada konfigurasi bawaan aaPanel ada blok `location` berpola regex untuk berkas statis, misalnya `location ~ .*\.(gif|jpg|jpeg|png|bmp|swf)$ { ... }`, `location ~ .*\.(js|css)?$ { ... }`, dan `location ~ /\.` serta kemungkinan `location /` bawaan. **Hapus atau beri tanda `#` pada blok-blok itu.** Alasannya: Nginx memberi prioritas pada `location ~` (regex) di atas `location /` (awalan), sehingga berkas `/assets/*.js` dan `*.css` dari dashboard dilayani dari folder situs yang kosong dan menghasilkan 404, padahal seharusnya diteruskan ke server Node (hasilnya halaman putih).
 7. **Jangan** memakai menu **Reverse proxy** bawaan aaPanel untuk situs yang sama: lokasi `/` bentrok dengan snippet dan header WebSocket tidak lengkap.
 8. Pastikan konfigurasi valid: aaPanel menampilkan error bila salah. Lalu **App Store -> Nginx -> Reload**.
 
@@ -313,6 +317,7 @@ Baris pertama untuk menyalin isinya; `nginx -t` menguji sintaks; `nginx -s reloa
 Hasil yang benar: `syntax is ok` dan `test is successful`. Lalu `https://<DOMAIN>` menampilkan halaman login (setelah langkah 8 selesai).
 
 > **Jika gagal:**
+> - **Halaman putih / 404 pada `.js` dan `.css`** (di konsol browser: `Failed to load resource ... 404`; buka F12 -> Network) = blok `location ~ ...(js|css)...` / gambar bawaan aaPanel masih aktif dan mengalahkan snippet. Kembali ke langkah 6, hapus/komentari semua blok `location ~` tersebut, Save, Reload Nginx.
 > - `unknown directive` / `host not found in upstream "earnapp_mgmt"` = file upstream (langkah 5) belum ada atau diletakkan di dalam `server{}`.
 > - `502 Bad Gateway` = server Node mati atau `<TAILSCALE_IP>` salah: `sudo systemctl status earnapp-mgmt`.
 > - Dashboard terbuka tetapi "live" tidak tersambung = header WebSocket belum masuk; cek lagi bahwa snippet ditempel utuh.
@@ -328,6 +333,7 @@ Apache butuh lima modul: `proxy`, `proxy_http`, `proxy_wstunnel` (jembatan WebSo
 3. Pasang SSL seperti Bagian A langkah 4.
 4. **Website** -> `<DOMAIN>` -> **Config** (konfigurasi Apache vhost). Cari blok `<VirtualHost *:443>`. Di dalamnya, **setelah** baris-baris SSL, tempel isi `deploy/apache-aapanel.conf`, lalu ganti `<TAILSCALE_IP>` pada baris `Define EARNAPP_UPSTREAM` dengan IP Tailscale VPS. Klik **Save**.
 5. Muat ulang Apache: **App Store** -> Apache -> **Reload**.
+6. Periksa aturan bawaan vhost: bila vhost aaPanel Anda memuat aturan statis atau `DocumentRoot`/`<Directory>`/`<FilesMatch>` yang melayani `.js`/`.css` dari folder situs, atau sudah memiliki `ProxyPass`/`RewriteRule` sendiri, nonaktifkan agar tidak bentrok dengan snippet (saya tidak dapat memastikan isi bawaan setiap versi aaPanel; ini pemeriksaan umum). Uji: `curl -sI https://<DOMAIN>/` harus dijawab server Node dan halaman tidak putih.
 
 **Versi manual** (Debian/Ubuntu dengan paket `apache2`; di aaPanel ubah `LoadModule` di `/www/server/apache/conf/httpd.conf`):
 ```bash
@@ -343,6 +349,7 @@ Hasil yang benar: `Syntax OK`.
 > - `Invalid command 'ProxyPass'` / `'RewriteEngine'` / `'RequestHeader'` = modul `proxy`/`rewrite`/`headers` belum aktif.
 > - `No protocol handler was valid for the URL ... ws://` = `proxy_wstunnel` belum aktif.
 > - `502`/`503` = server Node mati atau IP pada `Define EARNAPP_UPSTREAM` salah.
+> - Halaman putih / 404 pada `.js` dan `.css` = ada aturan statis bawaan vhost (lihat langkah 6) yang mengalahkan `ProxyPass /`; nonaktifkan.
 > - Dashboard terbuka tetapi live putus-putus = `ProxyTimeout` terlalu kecil; snippet memakai 86400.
 
 ### Bagian C: Nginx atau Apache tanpa aaPanel
@@ -376,17 +383,18 @@ Hasil yang benar: `syntax is ok`.
 ```bash
 sudo apt install -y apache2
 sudo a2enmod ssl proxy proxy_http proxy_wstunnel rewrite headers
+sudo cp /opt/earnapp-management/deploy/apache-aapanel.conf /etc/apache2/earnapp-proxy.conf
+sudo nano /etc/apache2/earnapp-proxy.conf
 sudo nano /etc/apache2/sites-available/earnapp-mgmt.conf
 ```
-Isi:
+Baris pertama menyalin snippet; baris kedua mengubah **salinan** (ganti `<TAILSCALE_IP>` pada `Define EARNAPP_UPSTREAM`), bukan berkas di repositori (supaya `git pull` tidak bentrok). Berkas ketiga adalah situsnya. Isi:
 ```apache
 <VirtualHost *:443>
     ServerName <DOMAIN>
     SSLEngine on
     SSLCertificateFile    /etc/ssl/earnapp/origin.pem
     SSLCertificateKeyFile /etc/ssl/earnapp/origin.key
-    # Sunting dulu baris "Define EARNAPP_UPSTREAM" di berkas di bawah (ganti <TAILSCALE_IP>)
-    Include /opt/earnapp-management/deploy/apache-aapanel.conf
+    Include /etc/apache2/earnapp-proxy.conf
 </VirtualHost>
 ```
 ```bash
@@ -476,7 +484,7 @@ Hasil yang benar: `earnapp-chrome` dan `earnapp-cdp-proxy` berstatus `running`/`
 4. Setelah dashboard EarnApp tampil, tutup tab noVNC. Sesi tersimpan di volume `chrome-profile` dan bertahan saat container di-restart.
 
 **Jika Google menolak/menantang login** (sering terjadi dari IP datacenter, "Browser ini mungkin tidak aman"): pakai **exit node rumah** sekali saja.
-1. Di perangkat di rumah (PC/STB dengan Tailscale): `sudo tailscale up --advertise-exit-node`, lalu setujui di https://login.tailscale.com/admin/machines (Edit route settings -> Use as exit node).
+1. Di perangkat di rumah (PC/STB dengan Tailscale): jadikan sebagai exit node. Linux: aktifkan IP forwarding (`echo 'net.ipv4.ip_forward = 1' | sudo tee /etc/sysctl.d/99-tailscale.conf && sudo sysctl -p /etc/sysctl.d/99-tailscale.conf`) lalu `sudo tailscale set --advertise-exit-node`. Windows/Mac: di aplikasi Tailscale pilih **Run exit node**. Lalu **setujui** di konsol admin https://login.tailscale.com/admin/machines (menu titik tiga pada perangkat -> Edit route settings -> centang *Use as exit node*).
 2. Di VPS: `sudo tailscale set --exit-node=<NAMA_NODE_RUMAH> --exit-node-allow-lan-access=true`. Mulai saat ini trafik VPS keluar lewat IP rumah.
 3. Ulangi 9.4 langkah 2-4.
 4. **Lepas** exit node: `sudo tailscale set --exit-node=`.
@@ -532,7 +540,7 @@ Cara kerja enroll token: dipakai **hanya untuk pendaftaran pertama** tiap STB. S
 
 Setiap STB harus punya:
 - **Armbian** (Debian/Trixie) arm64 dengan systemd, dapat diakses SSH.
-- **Tailscale** terpasang dan aktif (`tailscale up`); catat nama host/IP Tailscale-nya.
+- **Tailscale**: paketnya boleh dipasang lebih dulu, tetapi **bergabung ke tailnet (`tailscale up`) dilakukan SETELAH `stb-net-setup identity` dan reboot** (lihat Bagian 2), karena `identity` menghapus state Tailscale. Catat nama host/IP Tailscale-nya setelah itu.
 - **EarnApp** terpasang dan jalan (`earnapp status`), supaya `earnapp showid` mengeluarkan uuid perangkat.
 - Akses internet. Go **tidak** perlu di STB; biner agen dibangun di PC Anda atau VPS.
 
@@ -543,12 +551,20 @@ Dua skrip ini sudah terpasang di setiap STB dan **tidak diubah** oleh sistem ini
 | Skrip | Fungsi | Catatan |
 |---|---|---|
 | `install-wifiid-stb.sh` | memasang dependensi, memasang `/usr/local/bin/wifiid-stb` (login WiFi.id otomatis, Wi-Fi backup, voucher, service `wifiid-stb@<profil>`) | dijalankan **sekali** per STB sebagai root; konfigurasi akun/profil dilakukan di `wifiid-stb` |
-| `stb-net-setup.sh` | `migrate` (NetworkManager jadi satu-satunya pengelola jaringan, driver, regdom, zona waktu), `identity` (reset identitas per unit), `qc`/`check`, `rollback`; memasang `/usr/local/sbin/stb-net-setup` | urutan: `migrate` (aman lewat tethering USB) -> `identity <nama>` per unit (setelah install ke eMMC dan boot) -> `qc`/`check` |
+| `stb-net-setup.sh` | `migrate` (NetworkManager jadi satu-satunya pengelola jaringan, driver, regdom, zona waktu), `identity` (reset identitas per unit), `qc`/`check`, `rollback`; memasang `/usr/local/sbin/stb-net-setup` | `migrate` dulu (aman lewat tethering USB); `identity <nama>` per unit **setelah** STB terpasang ke eMMC dan boot dari eMMC (menolak berjalan di microSD kecuali `--force`), lalu **reboot**; `identity` menghapus `/var/lib/tailscale/tailscaled.state`, membuat ulang kunci host SSH dan mengganti hostname; setelah itu `qc`/`check` |
 
 Aturan:
 - Jika STB sudah menjalankan `wifiid-stb --status` dan `stb-net-setup check` tanpa error, **lewati bagian ini**.
 - Jangan menjalankan ulang `stb-net-setup migrate`/`identity`/`rollback` tanpa alasan: ketiganya **mengubah jaringan** (bisa memutus SSH) dan tidak dijadikan preset.
-- Pasang urutan: (1) jaringan dan Tailscale, (2) `install-wifiid-stb.sh`, (3) `stb-net-setup`, (4) EarnApp, (5) agen (Bagian 3).
+- **Urutan yang benar untuk STB baru** (jangan dibalik):
+  1. Pasang Armbian ke eMMC dan boot dari eMMC (`install-aml.sh`).
+  2. `sudo bash stb-net-setup.sh migrate`.
+  3. `sudo stb-net-setup identity <nama>` lalu `sudo reboot` (mereset machine-id, kunci SSH, hostname, dan state Tailscale).
+  4. `sudo tailscale up --hostname <nama>` (bergabung ke tailnet dengan identitas baru).
+  5. `sudo bash install-wifiid-stb.sh`.
+  6. EarnApp.
+  7. Agen (Bagian 3).
+- **Jika gagal setelah `identity` atau pasang ulang STB:** `install-fleet.sh`/`ssh` menolak dengan `Host key verification failed` / `REMOTE HOST IDENTIFICATION HAS CHANGED` karena kunci host SSH STB berubah. Di mesin yang menjalankan SSH hapus kunci lama: `ssh-keygen -R <IP-atau-nama-STB>` (lakukan juga untuk nama Tailscale-nya, mis. `ssh-keygen -R stb-07` dan `ssh-keygen -R 100.x.y.z`). Catatan: `install-fleet.sh` memakai `StrictHostKeyChecking=accept-new`, artinya **host baru diterima otomatis pada koneksi pertama**, tetapi host yang kuncinya BERUBAH tetap ditolak (perlindungan dari penyamaran).
 
 Cek cepat di STB:
 ```bash
@@ -559,22 +575,18 @@ Hasil yang benar: kedua berkas ada dan status WiFi.id tercetak. Jika `install.sh
 
 ### Bagian 3. Memasang agen
 
-**3.1 Bangun biner arm64** (di PC Anda atau VPS yang punya Go; STB tidak butuh Go). Ini mengompilasi agen untuk prosesor arm64 STB.
+**11.3.1 Bangun biner arm64** (di PC Anda atau VPS yang punya Go; STB tidak butuh Go). Ini mengompilasi agen untuk prosesor arm64 STB.
 ```bash
 cd /opt/earnapp-management/agent
 mkdir -p ../dist
-GOOS=linux GOARCH=arm64 go build -o dist/earnapp-agent-linux-arm64 ./cmd/agent
-```
-Catatan: `-o dist/...` relatif terhadap folder `agent/`. Pindahkan hasilnya ke lokasi yang dibaca skrip massal:
-```bash
-mkdir -p ../dist && mv dist/earnapp-agent-linux-arm64 ../dist/
+GOOS=linux GOARCH=arm64 go build -o ../dist/earnapp-agent-linux-arm64 ./cmd/agent
 ls -l ../dist/earnapp-agent-linux-arm64
 ```
-Hasil yang benar: berkas ada, ukuran beberapa MB. (`install-fleet.sh` default mencari `dist/earnapp-agent-linux-arm64` di akar repositori.)
+Hasil yang benar: berkas ada, ukuran beberapa MB. (`install-fleet.sh` default mencari `dist/earnapp-agent-linux-arm64` di akar repositori; perintah di atas dijalankan dari folder `agent/`.)
 
 > **Jika gagal:** `go: command not found` = pasang Go (https://go.dev/dl/) di mesin build.
 
-**3.2 Satu STB: `install.sh`.** Salin tiga berkas (`install.sh`, `earnapp-agent.service`, biner) ke satu folder di STB, lalu di STB:
+**11.3.2 Satu STB: `install.sh`.** Salin tiga berkas (`install.sh`, `earnapp-agent.service`, biner) ke satu folder di STB, lalu di STB:
 ```bash
 echo "<ENROLL_TOKEN>" > token.txt && chmod 600 token.txt
 sudo bash install.sh --dry-run --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --station stb-01 --binary ./earnapp-agent-linux-arm64
@@ -591,7 +603,7 @@ systemctl status earnapp-agent --no-pager
 
 > **Jika gagal:** `must run as root` = awali dengan `sudo`. `token file ... is group/world readable` = `chmod 600 token.txt`. `agent binary not found` = tambahkan `--binary`. Lihat log: `journalctl -u earnapp-agent -n 50 --no-pager`.
 
-**3.3 BANYAK STB: `install-fleet.sh`.** Dijalankan dari **satu mesin** (PC atau VPS) yang bisa SSH ke semua STB lewat Tailscale. Alat ini menyalin biner dan `install.sh` ke tiap STB, menjalankannya, lalu melaporkan OK/GAGAL per STB.
+**11.3.3 BANYAK STB: `install-fleet.sh`.** Dijalankan dari **satu mesin** (PC atau VPS) yang bisa SSH ke semua STB lewat Tailscale. Alat ini menyalin biner dan `install.sh` ke tiap STB, menjalankannya, lalu melaporkan OK/GAGAL per STB.
 
 1. Buat daftar STB, satu per baris `nama-host[,station]` (`#` komentar, baris kosong diabaikan):
    ```bash
@@ -626,54 +638,58 @@ OK     stb-02                           Rumah-Budi           dilewati (agen suda
 GAGAL  100.101.102.110                  stb-03               tidak bisa tersambung (SSH/Tailscale)
 Ringkasan: 2 OK, 1 GAGAL dari 3 STB.
 ```
-Skrip keluar dengan kode non-nol bila ada yang GAGAL; jalankan ulang hanya untuk host yang gagal (buat `hosts.txt` baru berisi host itu). STB yang agennya sudah aktif dilewati; tambah `--reinstall` bila memang ingin memasang ulang (lalu tekan **Izinkan enroll ulang** di halaman Detail STB, lihat bawah).
+Skrip keluar dengan kode non-nol bila ada yang GAGAL; jalankan ulang hanya untuk host yang gagal (buat `hosts.txt` baru berisi host itu). STB yang agennya sudah aktif dilewati. **Pembaruan rutin** (biner baru): bangun ulang biner (11.3.1) lalu jalankan dengan `--reinstall`; token per-STB di `/etc/earnapp-agent/state` **dipertahankan**, jadi TIDAK perlu enroll ulang. Hanya bila Anda sengaja ingin STB mendaftar ulang, pakai `--reset-state` (menghapus state; tekan dulu **Izinkan enroll ulang** per stasiun di halaman Detail STB).
 
 Keamanan token: tidak pernah dicetak, tidak ada di baris perintah SSH/`ps`; dikirim lewat stdin SSH ke berkas sementara izin 600 di STB yang dihapus setelah selesai.
 
 > **Jika gagal:**
-> - `Permission denied (publickey)` = kunci SSH Anda belum terpasang di STB (`ssh-copy-id root@<host>`) atau gunakan `--tailscale`; user non-root butuh `sudo` tanpa password dan `--user NAMA`.
-> - `tidak bisa tersambung` = STB mati/offline di Tailscale (`tailscale status`) atau nama host salah.
+> Bila ada host GAGAL, ringkasan mencetak **8 baris terakhir log host itu** (token disamarkan) dan di akhir menulis `Log per host disimpan di: <folder>`; baca file `log.N` di sana (N = urutan baris di `hosts.txt`, mulai 0). Hapus foldernya bila sudah selesai. Pesan SSH asli ikut tercetak, jadi cocokkan dengan daftar ini:
+> - `Permission denied (publickey...)` = kunci SSH Anda belum terpasang di STB (`ssh-copy-id root@<host>`) atau gunakan `--tailscale`; user non-root butuh `sudo` tanpa password dan `--user NAMA`.
+> - `REMOTE HOST IDENTIFICATION HAS CHANGED` / `Host key verification failed` = kunci host STB berubah (setelah `identity`/pasang ulang): `ssh-keygen -R <host>`.
+> - Dengan `--tailscale`, tampak diam lalu waktu habis = ACL Tailscale SSH memakai action `check` (menunggu autentikasi ulang di browser). Ubah aturan SSH untuk tag STB menjadi action `accept`.
+> - Pemeriksaan izin token memerlukan `stat` GNU atau BSD (Linux/VPS/macOS); di Windows jalankan dari VPS/WSL.
+> - `tidak bisa tersambung (SSH/Tailscale)` = pesan umum; baris SSH asli di atasnya menjelaskan sebabnya. Biasanya STB mati/offline di Tailscale (`tailscale status`) atau nama host salah.
 > - `jawaban STB tidak dikenal` = STB tidak punya `mktemp`/`/tmp` yang bisa ditulis.
 > - `token file ... readable` = `chmod 600 token.txt`.
 > - Waktu habis = naikkan `--timeout 300`.
 
-**3.4 Periksa di dashboard.** Dalam 1-2 menit tiap STB muncul dengan CPU, suhu, uptime, IP lokal/publik. Status `earning` muncul setelah polling EarnApp berikutnya (maks. sekitar 5 menit).
+**11.3.4 Periksa di dashboard.** Dalam 1-2 menit tiap STB muncul dengan CPU, suhu, uptime, IP lokal/publik. Status `earning` muncul setelah polling EarnApp berikutnya (maks. sekitar 5 menit).
 
-**3.5 Nama STB dan pencocokan uuid EarnApp.** Stasiun dibuat otomatis dari `--station`. Agen membaca uuid perangkat dari EarnApp dan mengirimkannya; server mencocokkan dengan perangkat di akun EarnApp. Untuk memeriksa manual di STB:
+**11.3.5 Nama STB dan pencocokan uuid EarnApp.** Stasiun dibuat otomatis dari `--station`. Agen membaca uuid perangkat dari EarnApp dan mengirimkannya; server mencocokkan dengan perangkat di akun EarnApp. Untuk memeriksa manual di STB:
 ```bash
 sudo earnapp showid
 ```
 Hasil yang benar: uuid bentuk `sdk-node-...`. Bandingkan dengan perangkat di dashboard EarnApp. Jika di dashboard kita jumlah "tak terpetakan" > 0, uuid STB itu belum terbaca (EarnApp belum terpasang/ter-register di STB) atau berbeda akun.
 
-Pasang ulang STB yang sudah terdaftar (token hilang/ganti kartu SD): tekan **Izinkan enroll ulang** di halaman Detail STB, lalu jalankan installer lagi (dengan `--reinstall` bila memakai `install-fleet.sh`).
+Pasang ulang STB yang token per-STB-nya hilang (mis. ganti kartu SD) atau yang sengaja didaftarkan ulang: tekan **Izinkan enroll ulang** di halaman Detail STB, lalu jalankan installer dengan `--reset-state` (`install.sh --reset-state ...` atau `install-fleet.sh --reset-state ...`). Tanpa `--reset-state`, reinstall mempertahankan token lama.
 
 ### Bagian 4. Preset yang terpasang (tabel preset dan perintah)
 
 Preset = tombol perintah siap pakai di dashboard (Perintah/Detail STB). Server hanya mengirim **nama** preset; perintah sebenarnya tetap (konstanta) di agen, jadi tidak ada teks bebas dari server. Semua dijalankan sebagai root dengan batas waktu 60 detik (kecuali disebut). Tingkat bahaya: `none` aman; `caution` hati-hati; `high` selalu meminta konfirmasi ketik.
 
 <!-- presets:start -->
-| Preset | Kategori | Bahaya | Perintah di STB |
-|---|---|---|---|
-| `restart_earnapp` | EarnApp | caution | restart layanan EarnApp |
-| `earnapp_status` | EarnApp | none | `earnapp status` |
-| `earnapp_log` | EarnApp | none | `journalctl -u earnapp -n 200 --no-pager` |
-| `wifiid_status` | WiFi.id | none | `wifiid-stb --status` |
-| `wifiid_login` | WiFi.id | none | `wifiid-stb --login` |
-| `wifiid_resume` | WiFi.id | none | `wifiid-stb --resume` |
-| `wifiid_renew_ip` | WiFi.id | caution | `wifiid-stb --renew-ip 3` (1-4 menit; batas 300 dtk) |
-| `wifiid_service_restart` | WiFi.id | caution | `systemctl restart "wifiid-stb@<profil-aktif>.service"` |
-| `wifiid_vouchers` | WiFi.id | none | `wifiid-stb --voucher-list` |
-| `wifiid_check_vouchers` | WiFi.id | none | `wifiid-stb --check-vouchers` |
-| `bk_diag` | Wi-Fi backup | none | `wifiid-stb --bk-diag` |
-| `bk_primary` | Wi-Fi backup | caution | `wifiid-stb --bk-primary` |
-| `bk_switch` | Wi-Fi backup | high | `wifiid-stb --bk-switch 10` (pindah ke backup 10 menit) |
-| `net_check` | Jaringan | none | `stb-net-setup check` |
-| `wifi_qc` | Jaringan | none | `wifi-qc` (batas 120 dtk, hanya-baca, sekitar 1 menit) |
-| `tailscale_status` | Jaringan | none | `tailscale status --self=true --peers=false` |
-| `status` | Sistem | none | uptime, beban, suhu, `df -h /`, `free -m` |
-| `reboot` | Sistem | high | `systemctl reboot` (setelah hasil terkirim) |
-| `restart_tailscale` | Sistem | caution | restart layanan Tailscale |
-| `update_agent` | Sistem | caution | perbarui program agen (batas 120 dtk) |
+| Preset | Label | Kategori | Bahaya | Perintah di STB |
+|---|---|---|---|---|
+| `restart_earnapp` | Restart EarnApp | EarnApp | caution | restart layanan EarnApp |
+| `earnapp_status` | Status EarnApp | EarnApp | none | `earnapp status` |
+| `earnapp_log` | Lihat log EarnApp | EarnApp | none | `journalctl -u earnapp -n 200 --no-pager` |
+| `wifiid_status` | Status WiFi.id | WiFi.id | none | `wifiid-stb --status` |
+| `wifiid_login` | Login WiFi.id | WiFi.id | none | `wifiid-stb --login` |
+| `wifiid_resume` | Lanjutkan auto-login | WiFi.id | none | `wifiid-stb --resume` |
+| `wifiid_renew_ip` | Ganti IP publik | WiFi.id | caution | `wifiid-stb --renew-ip 3` (1-4 menit; batas 300 dtk) |
+| `wifiid_service_restart` | Restart layanan WiFi.id | WiFi.id | caution | `systemctl restart "wifiid-stb@<profil-aktif>.service"` |
+| `wifiid_vouchers` | Daftar voucher | WiFi.id | none | `wifiid-stb --voucher-list` |
+| `wifiid_check_vouchers` | Cek voucher | WiFi.id | none | `wifiid-stb --check-vouchers` |
+| `bk_diag` | Diagnosa Wi-Fi backup | Wi-Fi backup | none | `wifiid-stb --bk-diag` |
+| `bk_primary` | Kembali ke jalur utama | Wi-Fi backup | caution | `wifiid-stb --bk-primary` |
+| `bk_switch` | Pindah ke Wi-Fi backup (10 menit) | Wi-Fi backup | high | `wifiid-stb --bk-switch 10` (pindah ke backup 10 menit) |
+| `net_check` | Cek jaringan | Jaringan | none | `stb-net-setup check` |
+| `wifi_qc` | Uji kualitas Wi-Fi | Jaringan | none | `wifi-qc` (batas 120 dtk, hanya-baca, sekitar 1 menit) |
+| `tailscale_status` | Status Tailscale | Jaringan | none | `tailscale status --self=true --peers=false` |
+| `status` | Cek status | Sistem | none | uptime, beban, suhu, `df -h /`, `free -m` |
+| `reboot` | Reboot perangkat | Sistem | high | `systemctl reboot` (setelah hasil terkirim) |
+| `restart_tailscale` | Restart Tailscale | Sistem | caution | restart layanan Tailscale |
+| `update_agent` | Perbarui agent | Sistem | caution | menjalankan `/etc/earnapp-agent/update.sh` bila ada (batas 120 dtk); tanpa berkas itu hanya mencetak petunjuk (untuk mahir) |
 <!-- presets:end -->
 
 Dua preset yang perlu dipahami risikonya:
@@ -729,7 +745,9 @@ Pemeriksaan otomatis berkas deploy: `bash deploy/check.sh`.
 | Google menolak login | IP datacenter dianggap mencurigakan | exit node rumah (9.4) |
 | Lencana sesi "kedaluwarsa" | login Google di Chrome habis | ulangi 9.4 (sekali lagi) |
 | STB tidak muncul di dashboard | Tailscale STB mati / token enroll salah / `--server` salah | `tailscale status` di STB; `journalctl -u earnapp-agent`; pastikan token sama dengan Pengaturan |
-| STB sudah terdaftar tapi agen ditolak (4401) | token per-STB hilang (kartu SD diganti) | **Izinkan enroll ulang** di Detail STB lalu pasang ulang |
+| STB sudah terdaftar tapi agen ditolak (4401) | token per-STB hilang (kartu SD diganti) | **Izinkan enroll ulang** di Detail STB lalu pasang ulang dengan `--reset-state` |
+| `Host key verification failed` saat `install-fleet.sh` | kunci SSH STB berubah (`identity`, pasang ulang) | `ssh-keygen -R <host>` lalu ulangi |
+| Halaman putih, `.js`/`.css` 404 (aaPanel) | aturan `location ~` bawaan aaPanel mengalahkan snippet | hapus/komentari blok itu (Bagian A langkah 6) |
 | `install-fleet.sh` GAGAL di satu host | SSH/Tailscale offline atau kunci belum dipasang | lihat kolom KETERANGAN, perbaiki, jalankan ulang hanya host itu |
 | `wifiid_*` / `bk_*` gagal ("not found") | `wifiid-stb` belum dipasang di STB | jalankan `install-wifiid-stb.sh` (Bagian 2) |
 | `wifiid_renew_ip` gagal | STB sedang di Wi-Fi backup atau profil bukan WMS-click | `bk_primary` dulu, lalu coba lagi |
@@ -741,7 +759,15 @@ cd /opt/earnapp-management && sudo git pull
 (cd server && npm ci && npm run build) && (cd web && npm ci && npm run build)
 sudo systemctl restart earnapp-mgmt
 ```
-Chrome: ubah tag di `deploy/.env` lalu `sudo docker compose pull && sudo docker compose up -d`. Agen di STB: bangun biner baru (3.1) dan jalankan `install-fleet.sh --reinstall` (lalu izinkan enroll ulang bila diminta), atau gunakan preset `update_agent`. Setelah mengubah berkas deploy: `bash deploy/check.sh`.
+Chrome: ubah tag di `deploy/.env` lalu `sudo docker compose pull && sudo docker compose up -d`. Agen di STB: bangun biner baru (11.3.1) dan jalankan `install-fleet.sh --reinstall` (token per-STB dipertahankan, **tanpa** enroll ulang). Preset `update_agent` hanya untuk mahir: ia **tidak mengunduh apa pun**; ia menjalankan `/etc/earnapp-agent/update.sh` bila berkas itu ada (milik root, mode maksimal 0755 tanpa hak tulis grup/lainnya, berkas biasa, di folder milik root), kalau tidak ia hanya mencetak petunjuk. Contoh `update.sh` yang aman (tidak mengunduh; hanya memasang biner yang SUDAH Anda kirim sendiri ke `/root/earnapp-agent-new`, lalu memulai ulang layanan sesaat kemudian):
+```bash
+#!/bin/bash
+set -eu
+install -m 755 /root/earnapp-agent-new /usr/local/bin/earnapp-agent.new
+mv -f /usr/local/bin/earnapp-agent.new /usr/local/bin/earnapp-agent
+systemd-run --on-active=5 systemctl restart earnapp-agent
+```
+Berkas itu harus `chown root:root` dan `chmod 755`. Contoh ini belum diuji di STB. Setelah mengubah berkas deploy: `bash deploy/check.sh`.
 
 ### 12.4 Backup dan restore
 Backup basis data (hasil: berkas `.db` bertanggal; salin ke luar VPS dan jadwalkan lewat cron/aaPanel):
