@@ -6,6 +6,12 @@
 export type Status = 'earning' | 'idle' | 'disconnected' | 'offline';
 export type Cause = 'reboot' | 'link_down' | 'dns_fail' | 'tailscale_down' | 'earnapp_stopped' | 'oom' | 'ip_changed' | 'temp_high' | 'unknown';
 export type Outcome = 'started' | 'held' | 'skipped' | 'exhausted';
+export type LinkMode = 'primary' | 'backup_wifi' | 'failover' | 'tether' | 'wired' | 'unknown';
+
+export type PresetDanger = 'none' | 'caution' | 'high';
+export type PresetCategory = 'EarnApp' | 'WiFi.id' | 'Wi-Fi backup' | 'Jaringan' | 'Sistem';
+/** COPY of server/src/commands/presets.ts PresetInfo (GET /api/presets -> {labels, presets}). */
+export interface PresetInfo { name: string; label: string; category: PresetCategory; danger: PresetDanger; description: string }
 
 export interface Kpis {
   online: number;
@@ -15,6 +21,7 @@ export interface Kpis {
   avgStbUptimeS: number;
   idle: number;
   sharedIpCount: number;
+  backupCount: number;
 }
 
 export interface StationRow {
@@ -31,7 +38,13 @@ export interface StationRow {
   cause?: Cause;
   autoRepair: boolean;
   group?: string;
+  linkMode: LinkMode;
+  linkSsid: string | null;
+  linkSince: number | null;
 }
+
+/** Informational notice (never an outage): a station on the backup Wi-Fi or on failover. */
+export interface LinkWarning { name: string; kind: 'backup_wifi' | 'failover'; since: number; ssid: string | null; reason: string | null }
 
 export interface AttentionItem {
   name: string;
@@ -51,6 +64,7 @@ export interface Overview {
   ipRanking: { ip: string; earned7d: number }[];
   sharedIps: { ip: string; stations: string[] }[];
   session: { status: 'valid' | 'expired' | 'error'; checkedAt: number | null };
+  warnings: LinkWarning[];
 }
 
 /** Result of one command on one station (server CmdResult minus the wire tag). */
@@ -80,6 +94,7 @@ export interface StationDetail {
   outages: { from: number; to: number | null; cause: Cause | null; kind: Status | null; evidence: { ts: number; kind: string }[] }[];
   /** Agent events of the last 24 h, newest first. */
   events: { ts: number; kind: string; detail: string | null }[];
+  linkHistory: { from: number; to: number | null; mode: LinkMode; ssid: string | null; reason: string | null }[];
 }
 
 export type SessionProviderKind = 'chrome-cdp' | 'manual-cookie';
@@ -93,6 +108,7 @@ export interface SettingsView {
   telegram_chat_id: string | null;
   enroll_token_set: boolean;
   idle_threshold_min: number;
+  notify_backup_wifi: boolean;
   auto_repair_global: boolean;
   auto_repair_kill_switch: boolean;
   auto_repair_groups: string[];
@@ -108,6 +124,7 @@ export interface SettingsPatch {
   telegram_chat_id?: string | null;
   enroll_token?: string | null;
   idle_threshold_min?: number;
+  notify_backup_wifi?: boolean;
   auto_repair_global?: boolean;
   auto_repair_kill_switch?: boolean;
   auto_repair_groups?: string[];

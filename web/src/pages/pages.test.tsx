@@ -40,13 +40,21 @@ import { Login } from './Login';
 import { Settings } from './Settings';
 import { StationDetail as StationDetailPage } from './StationDetail';
 
+const PRESETS = [
+  { name: 'restart_earnapp', label: 'Restart EarnApp', category: 'EarnApp', danger: 'caution', description: 'Memulai ulang layanan EarnApp.' },
+  { name: 'bk_switch', label: 'Pindah ke Wi-Fi backup (10 menit)', category: 'Wi-Fi backup', danger: 'high', description: 'Memindahkan STB ke Wi-Fi backup selama 10 menit.' },
+  { name: 'status', label: 'Cek status', category: 'Sistem', danger: 'none', description: 'Uptime.' },
+  { name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'Menghidupkan ulang STB.' },
+];
+const LABELS = Object.fromEntries(PRESETS.map((p) => [p.name, p.label]));
+
 const st = (i: number, extra: Partial<StationRow> = {}): StationRow => ({
   name: `STB-${i}`, status: 'earning', cpuPct: 5, tempC: 40, uptimeS: 100, earnappUptimeMs: 1000,
-  localIp: `192.168.1.${i}`, publicIp: `1.1.1.${i}`, earned24h: 0, sharedIp: false, autoRepair: false, ...extra,
+  localIp: `192.168.1.${i}`, publicIp: `1.1.1.${i}`, earned24h: 0, sharedIp: false, autoRepair: false, linkMode: 'primary', linkSsid: null, linkSince: null, ...extra,
 });
 const overview = (stations: StationRow[], extra: Partial<Ov> = {}): Ov => ({
-  ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0 },
-  stations, unmapped: 0, attention: [], ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, ...extra,
+  ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0, backupCount: 0 },
+  stations, unmapped: 0, attention: [], ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [], ...extra,
 });
 
 async function* lines(ls: CommandLine[]): AsyncGenerator<CommandLine> { for (const l of ls) yield l; }
@@ -56,7 +64,7 @@ beforeEach(() => {
   for (const k of ['login', 'logout', 'getStation', 'getSettings', 'putSettings', 'getAudit', 'getPresets', 'repair', 'streamCommands', 'getCommands', 'getCommand', 'reenroll'] as const) h[k].mockReset();
   h.getCommands.mockResolvedValue([]);
   h.reenroll.mockResolvedValue({ ok: true });
-  h.getPresets.mockResolvedValue({ restart_earnapp: 'Restart EarnApp', reboot: 'Reboot perangkat', status: 'Cek status' });
+  h.getPresets.mockResolvedValue({ labels: LABELS, presets: PRESETS });
   h.getAudit.mockResolvedValue([]);
   h.repair.mockResolvedValue({ started: [] });
   h.streamCommands.mockImplementation((b: CommandBody) => lines(b.targets.map((station) => ({ station, result: okRes }))));
@@ -149,6 +157,29 @@ describe('Commands', () => {
     expect(h.streamCommands).toHaveBeenCalledWith({ targets: ['STB-1', 'STB-2', 'STB-3'], spec: { kind: 'preset', name: 'status' }, timeoutS: 30, confirm: 3 });
   });
 
+  it('a high preset needs ConfirmBulk even for ONE target and sends confirm=1; its description is shown', async () => {
+    await mount();
+    pick(2);
+    fireEvent.change(screen.getByLabelText('Preset'), { target: { value: 'bk_switch' } });
+    expect(screen.getByTestId('preset-desc')).toHaveTextContent('Memindahkan STB ke Wi-Fi backup selama 10 menit.');
+    fireEvent.click(screen.getByRole('button', { name: 'Jalankan' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(h.streamCommands).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Jumlah STB' }), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Konfirmasi' }));
+    await waitFor(() => expect(h.streamCommands).toHaveBeenCalledTimes(1));
+    expect(h.streamCommands.mock.calls[0]![0]).toEqual({ targets: ['STB-2'], spec: { kind: 'preset', name: 'bk_switch' }, timeoutS: 30, confirm: 1 });
+  });
+
+  it('a caution preset shows its description as a warning before sending', async () => {
+    await mount();
+    pick(2);
+    fireEvent.change(screen.getByLabelText('Preset'), { target: { value: 'restart_earnapp' } });
+    expect(screen.getByTestId('preset-desc')).toHaveTextContent('Memulai ulang layanan EarnApp.');
+    expect(screen.getByTestId('preset-desc')).toHaveTextContent('Hati-hati');
+    expect(h.streamCommands).not.toHaveBeenCalled();
+  });
+
   it('a single target runs without confirm', async () => {
     await mount();
     pick(2);
@@ -219,7 +250,7 @@ describe('Commands', () => {
 describe('Settings', () => {
   const view = (extra: Partial<SettingsView> = {}): SettingsView => ({
     session_provider: 'chrome-cdp', cdp_url: 'http://127.0.0.1:9222', cookie_set: false, telegram_token_set: false, telegram_chat_id: null,
-    enroll_token_set: false, idle_threshold_min: 90, auto_repair_global: false, auto_repair_kill_switch: false, auto_repair_groups: [],
+    enroll_token_set: false, idle_threshold_min: 90, notify_backup_wifi: true, auto_repair_global: false, auto_repair_kill_switch: false, auto_repair_groups: [],
     stations: [{ name: 'STB-1', auto_repair: false, group_name: null }, { name: 'STB-2', auto_repair: true, group_name: null }], ...extra,
   });
   const mount = () => act(async () => { render(<Settings />); });
@@ -360,6 +391,7 @@ describe('StationDetail', () => {
     ipHistory: [{ ip: '9.9.9.9', from: 0, to: null }],
     outages: [{ from: 0, to: 3_600_000, cause: 'dns_fail', kind: 'disconnected', evidence: [{ ts: 1, kind: 'ping_fail' }] }],
     events: [{ ts: 5, kind: 'agent_start', detail: '<b>x</b>' }],
+    linkHistory: [],
   });
   const mount = () => act(async () => { render(<StationDetailPage name="STB-1" />); });
   beforeEach(() => { h.getStation.mockResolvedValue(detail()); });
@@ -389,13 +421,36 @@ describe('StationDetail', () => {
     expect(screen.getByTestId('terminal')).toHaveAttribute('data-url', '/terminal/STB-1');
   });
 
-  it('Reboot needs a second click before the request', async () => {
+  it('Reboot (high) needs the typed confirmation even for one STB and sends confirm=1', async () => {
     await mount();
     fireEvent.click(screen.getByRole('button', { name: 'Reboot' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(h.streamCommands).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Klik lagi untuk reboot' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Jumlah STB' }), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Konfirmasi' }));
     await waitFor(() => expect(h.streamCommands).toHaveBeenCalledTimes(1));
-    expect(h.streamCommands).toHaveBeenCalledWith({ targets: ['STB-1'], spec: { kind: 'preset', name: 'reboot' } });
+    expect(h.streamCommands).toHaveBeenCalledWith({ targets: ['STB-1'], spec: { kind: 'preset', name: 'reboot' }, confirm: 1 });
+  });
+
+  it('shows the Jaringan section: mode, active SSID, reason and link history as text', async () => {
+    h.getStation.mockResolvedValue({
+      ...detail(), station: st(1, { linkMode: 'backup_wifi', linkSsid: 'BACKUP-NET', linkSince: Date.now() - 3_600_000 }),
+      linkHistory: [
+        { from: Date.now() - 3_600_000, to: null, mode: 'backup_wifi', ssid: 'BACKUP-NET', reason: 'wifiid <b>gagal</b>' },
+        { from: Date.now() - 7_200_000, to: Date.now() - 3_600_000, mode: 'primary', ssid: 'WIFI.ID', reason: null },
+      ],
+    });
+    await mount();
+    const sec = screen.getByTestId('link-section');
+    expect(within(sec).getByText('Jaringan')).toBeInTheDocument();
+    expect(sec).toHaveTextContent('Backup Wi-Fi');
+    expect(sec).toHaveTextContent('SSID aktif');
+    expect(sec).toHaveTextContent('BACKUP-NET');
+    expect(sec).toHaveTextContent('wifiid <b>gagal</b>');
+    expect(within(sec).queryByText('gagal')).toBeNull();
+    expect(within(sec).getByTestId('linkhist-0')).toHaveTextContent('berlangsung');
+    expect(within(sec).getByTestId('linkhist-1')).toHaveTextContent('WIFI.ID');
+    expect(within(sec).getByTestId('linkhist-1')).toHaveTextContent('1j 0m');
   });
 
   it('Perbaiki sekarang on a healthy STB needs a second click (it may reboot after 5 min)', async () => {

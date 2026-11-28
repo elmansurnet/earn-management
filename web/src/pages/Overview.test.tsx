@@ -29,13 +29,22 @@ vi.mock('../api', () => {
 
 import { Overview } from './Overview';
 
+const PRESETS = [
+  { name: 'restart_earnapp', label: 'Restart EarnApp', category: 'EarnApp', danger: 'caution', description: 'Memulai ulang layanan EarnApp.' },
+  { name: 'bk_switch', label: 'Pindah ke Wi-Fi backup (10 menit)', category: 'Wi-Fi backup', danger: 'high', description: 'Memindahkan STB ke Wi-Fi backup selama 10 menit.' },
+  { name: 'status', label: 'Cek status', category: 'Sistem', danger: 'none', description: 'Uptime.' },
+  { name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'Menghidupkan ulang STB.' },
+];
+const LABELS = Object.fromEntries(PRESETS.map((p) => [p.name, p.label]));
+
+
 const st = (i: number, extra: Partial<StationRow> = {}): StationRow => ({
   name: `STBMANS-${String(i).padStart(3, '0')}`, status: 'earning', cpuPct: 5, tempC: 40, uptimeS: 100, earnappUptimeMs: 1000,
-  localIp: `192.168.1.${i}`, publicIp: `1.1.1.${i}`, earned24h: 0, sharedIp: false, autoRepair: true, ...extra,
+  localIp: `192.168.1.${i}`, publicIp: `1.1.1.${i}`, earned24h: 0, sharedIp: false, autoRepair: true, linkMode: 'primary', linkSsid: null, linkSince: null, ...extra,
 });
 const overview = (stations: StationRow[], attention: Ov['attention'] = []): Ov => ({
-  ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0 },
-  stations, unmapped: 0, attention, ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null },
+  ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0, backupCount: 0 },
+  stations, unmapped: 0, attention, ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [],
 });
 const setOverview = (o: Ov) => act(() => { h.state.overview = o; h.listeners.forEach((f) => f()); });
 
@@ -51,7 +60,7 @@ beforeEach(() => {
   h.listeners.clear();
   h.streamCommands.mockReset().mockImplementation((b: CommandBody) => lines(b.targets));
   h.repair.mockReset().mockResolvedValue({ started: [] });
-  h.getPresets.mockReset().mockResolvedValue({ restart_earnapp: 'Restart EarnApp', reboot: 'Reboot perangkat', status: 'Cek status' });
+  h.getPresets.mockReset().mockResolvedValue({ labels: LABELS, presets: PRESETS });
   h.state.overview = overview([st(1), st(2), st(3), st(4)]);
   h.state.live = true;
 });
@@ -166,5 +175,50 @@ describe('Overview selection hygiene', () => {
     selectTiles(2);
     await setOverview(overview([st(1)]));
     expect(screen.queryByTestId('selection-bar')).toBeNull();
+  });
+});
+
+describe('Overview Wi-Fi backup and danger levels', () => {
+  it('a high preset ALWAYS needs the typed confirmation, also for one target, and sends confirm=1', async () => {
+    await mount();
+    selectTiles(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Reboot' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(h.streamCommands).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Jumlah STB' }), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Konfirmasi' }));
+    await waitFor(() => expect(h.streamCommands).toHaveBeenCalledTimes(1));
+    expect(h.streamCommands).toHaveBeenCalledWith({ targets: ['STBMANS-002'], spec: { kind: 'preset', name: 'reboot' }, confirm: 1 });
+  });
+
+  it('a high preset from the menu also needs confirmation for one target', async () => {
+    await mount();
+    selectTiles(2);
+    fireEvent.click(screen.getByRole('button', { name: /Perintah/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Pindah ke Wi-Fi backup/ }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Memindahkan STB ke Wi-Fi backup selama 10 menit.');
+    expect(h.streamCommands).not.toHaveBeenCalled();
+  });
+
+  it('a caution preset shows its description in the menu and, with several targets, in the confirmation', async () => {
+    await mount();
+    selectTiles(1, 2);
+    fireEvent.click(screen.getByRole('button', { name: /Perintah/ }));
+    expect(screen.getByText('Memulai ulang layanan EarnApp.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Restart EarnApp' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Memulai ulang layanan EarnApp.');
+  });
+
+  it('shows the warning strip only when there are warnings; clicking selects the station', async () => {
+    await mount();
+    expect(screen.queryByText(/Info jaringan/)).toBeNull();
+    await setOverview({
+      ...overview([st(1), st(2, { linkMode: 'backup_wifi', linkSsid: 'BK' })]), kpis: { ...overview([]).kpis, online: 2, total: 2, backupCount: 1 },
+      warnings: [{ name: 'STBMANS-002', kind: 'backup_wifi', since: Date.now(), ssid: 'BK', reason: null }],
+    });
+    expect(screen.getByText(/Info jaringan \(1\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /STBMANS-002/ }));
+    expect(screen.getByText('1 STB dipilih')).toBeInTheDocument();
+    expect(tile(2)).toHaveAttribute('data-selected', 'true');
   });
 });

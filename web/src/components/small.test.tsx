@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { PresetPicker } from './PresetPicker';
+import type { PresetInfo } from '../types';
 import { Sparkline } from './Sparkline';
 
 describe('Sparkline', () => {
@@ -20,12 +21,41 @@ describe('Sparkline', () => {
   });
 });
 
+const P = (name: string, label: string, category: PresetInfo['category'], danger: PresetInfo['danger'] = 'none', description = `desc ${name}`): PresetInfo =>
+  ({ name, label, category, danger, description });
+
 describe('PresetPicker', () => {
+  const list = [
+    P('reboot', 'Reboot perangkat', 'Sistem', 'high'),
+    P('wifiid_login', 'Login WiFi.id', 'WiFi.id'),
+    P('restart_earnapp', 'Restart EarnApp', 'EarnApp', 'caution', 'Memulai ulang layanan EarnApp.'),
+    P('bk_diag', 'Diagnosa Wi-Fi backup', 'Wi-Fi backup'),
+    P('net_check', 'Cek jaringan', 'Jaringan'),
+  ];
+
   it('lists labels and reports the key', () => {
     const onChange = vi.fn();
-    render(<PresetPicker presets={{ a: 'Aaa', b: 'Bbb' }} value="" onChange={onChange} />);
-    fireEvent.change(screen.getByLabelText('Preset'), { target: { value: 'b' } });
-    expect(onChange).toHaveBeenCalledWith('b');
-    expect(screen.getByRole('option', { name: 'Aaa' })).toBeInTheDocument();
+    render(<PresetPicker presets={list} value="" onChange={onChange} />);
+    fireEvent.change(screen.getByLabelText('Preset'), { target: { value: 'bk_diag' } });
+    expect(onChange).toHaveBeenCalledWith('bk_diag');
+    expect(screen.getByRole('option', { name: 'Diagnosa Wi-Fi backup' })).toBeInTheDocument();
+  });
+
+  it('groups by category in the fixed order', () => {
+    const { container } = render(<PresetPicker presets={list} value="" onChange={() => {}} />);
+    const groups = [...container.querySelectorAll('optgroup')].map((g) => g.getAttribute('label'));
+    expect(groups).toEqual(['EarnApp', 'WiFi.id', 'Wi-Fi backup', 'Jaringan', 'Sistem']);
+  });
+
+  it('marks danger with text and shows the description of the selected preset', () => {
+    const { rerender } = render(<PresetPicker presets={list} value="" onChange={() => {}} />);
+    expect(screen.getByRole('option', { name: /⛔.*Reboot perangkat/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /⚠.*Restart EarnApp/ })).toBeInTheDocument();
+    expect(screen.queryByTestId('preset-desc')).toBeNull();
+    rerender(<PresetPicker presets={list} value="restart_earnapp" onChange={() => {}} />);
+    expect(screen.getByTestId('preset-desc')).toHaveTextContent('Memulai ulang layanan EarnApp.');
+    expect(screen.getByTestId('preset-desc')).toHaveTextContent('Hati-hati');
+    rerender(<PresetPicker presets={list} value="reboot" onChange={() => {}} />);
+    expect(screen.getByTestId('preset-desc')).toHaveTextContent('Konfirmasi');
   });
 });

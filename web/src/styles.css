@@ -107,3 +107,27 @@ tr.sel td{background:#1b2b52}
 .srvlist{max-height:240px;overflow:auto}
 @media (max-width:900px){.split{grid-template-columns:1fr}}
 .secret{-webkit-text-security:disc;text-security:disc}
+
+.v.bk{color:var(--acc)}
+.t[data-link="backup_wifi"]{box-shadow:0 0 0 2px var(--acc),0 0 0 3px #0006}
+.t[data-link="backup_wifi"]::before,.t[data-link="failover"]::before,.t[data-link="tether"]::before{position:absolute;top:2px;left:3px;font-size:9px;font-weight:700;color:#fff;text-shadow:0 0 2px #000}
+.t[data-link="backup_wifi"]::before{content:"B"}.t[data-link="failover"]::before{content:"F"}.t[data-link="tether"]::before{content:"U"}
+.legend .lg-bk{background:transparent;box-shadow:0 0 0 2px var(--acc)}
+.lbadge{padding:2px 8px;border-radius:99px;font-size:11px;font-weight:600;white-space:nowrap}
+.lbadge.backup_wifi{background:#1b2b52;color:#8fb4ff;border:1px solid var(--acc)}
+.lbadge.failover{background:#4a3c0f;color:#f3d36b;border:1px solid #6b5a1a}
+.lbadge.tether,.lbadge.wired{background:#333b4e;color:#aab3c7;border:1px solid var(--line)}
+.warnstrip{background:#16233f;border:1px solid #2c4a85;border-radius:10px;padding:10px 12px;margin-bottom:12px}
+.warnstrip h4{margin:0 0 6px;font-size:12px;color:#8fb4ff}
+.warnstrip .row{display:flex;align-items:center;gap:10px;padding:5px 0;border-top:1px solid #243a66}
+.warnstrip .row:first-of-type{border-top:0}
+.warnstrip .who{font-weight:600;width:110px;text-align:left}
+.warnstrip .why{color:var(--mut);flex:1}
+.linkbtn{background:none;border:0;color:var(--tx);cursor:pointer;font-family:inherit;font-size:inherit;padding:0;text-decoration:underline}
+.menu{max-height:70vh;overflow-y:auto;min-width:260px}
+.menu .mgroup{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);padding:6px 10px 2px}
+.menu button small{display:block;font-size:11px;color:var(--mut);white-space:normal}
+.menu button small.high{color:#ff9a9a}
+.preset-desc{font-size:12px;color:var(--mut);margin-top:6px}
+.preset-desc.caution{color:#f3d36b}.preset-desc.high{color:#ff9a9a}
+.confirm-warn{background:#4a3c0f;border:1px solid #6b5a1a;color:#f3d36b;border-radius:8px;padding:6px 10px;margin:8px 0}

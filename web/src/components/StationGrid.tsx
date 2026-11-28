@@ -12,7 +12,11 @@ export interface PickProps {
 }
 
 const STATUS_A11Y: Record<Status, string> = { earning: 'earning', idle: 'idle', disconnected: 'putus EarnApp', offline: 'offline' };
-const tileText = (s: StationRow): string => `${s.name}, ${STATUS_A11Y[s.status]}${s.sharedIp ? ', IP kembar' : ''}`;
+const LINK_A11Y: Partial<Record<StationRow['linkMode'], string>> = { backup_wifi: 'Wi-Fi backup', failover: 'failover', tether: 'tethering USB' };
+const tileText = (s: StationRow): string => {
+  const link = LINK_A11Y[s.linkMode];
+  return `${s.name}, ${STATUS_A11Y[s.status]}${s.sharedIp ? ', IP kembar' : ''}${link ? `, ${link}${s.linkSsid ? ` (${s.linkSsid})` : ''}` : ''}`;
+};
 
 export function StationGrid({ stations, selected, toggle, setMany }: PickProps) {
   const sorted = [...stations].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -47,13 +51,14 @@ export function StationGrid({ stations, selected, toggle, setMany }: PickProps) 
           <span><i style={{ background: 'var(--ok)' }} />Earning</span><span><i style={{ background: 'var(--idle)' }} />Idle</span>
           <span><i style={{ background: 'var(--bad)' }} />Putus EarnApp</span><span><i style={{ background: 'var(--off)' }} />Offline</span>
           <span><i style={{ background: 'var(--dup)' }} />IP kembar</span>
+          <span><i className="lg-bk" />Wi-Fi backup</span>
         </span>
       </h3>
       <div className="grid" onMouseLeave={() => setHover(null)}>
         {sorted.map((s, i) => (
           <div key={s.name} role="button" tabIndex={0} aria-label={tileText(s)} title={tileText(s)} aria-pressed={selected.has(s.name)}
             className={`t ${CLS[s.status]}${selected.has(s.name) ? ' sel' : ''}`}
-            data-testid={`tile-${s.name}`} data-status={s.status} data-dup={String(s.sharedIp)} data-selected={String(selected.has(s.name))}
+            data-testid={`tile-${s.name}`} data-status={s.status} data-link={s.linkMode} data-dup={String(s.sharedIp)} data-selected={String(selected.has(s.name))}
             onMouseDown={() => down(i)} onMouseEnter={() => enter(i, s.name)} onClick={() => click(s.name)}
             onKeyDown={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggle(s.name); } }}>
             {tileLabel(s.name)}

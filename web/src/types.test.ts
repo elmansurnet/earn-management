@@ -37,7 +37,7 @@ describe('web/src/types.ts mirrors server/src/api/types.ts', () => {
     expect(web.get('StationRow')).toContain('sharedIp');
   });
 
-  for (const n of ['Kpis', 'StationRow', 'AttentionItem', 'Overview', 'SamplePoint', 'StationDetail', 'SettingsView', 'SettingsPatch', 'AuditEntry', 'CommandSummary', 'CommandResultRow', 'CommandDetail']) {
+  for (const n of ['Kpis', 'StationRow', 'AttentionItem', 'Overview', 'SamplePoint', 'StationDetail', 'SettingsView', 'SettingsPatch', 'AuditEntry', 'CommandSummary', 'CommandResultRow', 'CommandDetail', 'LinkWarning']) {
     it(`${n} has the same field names`, () => {
       expect(web.get(n)).toBeDefined();
       expect(web.get(n)).toEqual(server.get(n));
@@ -46,5 +46,31 @@ describe('web/src/types.ts mirrors server/src/api/types.ts', () => {
 
   it('CommandLine has the same field names', () => {
     expect(web.get('CommandLine')).toEqual(server.get('CommandLine'));
+  });
+
+  it('PresetInfo has the same field names as the server preset module', () => {
+    const presets = interfaces('../../server/src/commands/presets.ts');
+    expect(web.get('PresetInfo')).toEqual(presets.get('PresetInfo'));
+  });
+
+  /** Members of `export type <name> = 'a' | 'b'` in a file. */
+  const union = (path: string, name: string): string[] => {
+    const text = readFileSync(new URL(path, import.meta.url), 'utf8');
+    const m = new RegExp(`export type ${name} =([^;]+);`).exec(text);
+    return m ? [...m[1]!.matchAll(/'([^']+)'/g)].map((x) => x[1]!).sort() : [];
+  };
+
+  it('LinkMode has the same members', () => {
+    const server = union('../../server/src/analytics/linkMode.ts', 'LinkMode');
+    expect(server).toContain('backup_wifi');
+    expect(union('./types.ts', 'LinkMode')).toEqual(server);
+  });
+
+  it('preset danger and category unions match', () => {
+    for (const n of ['PresetDanger', 'PresetCategory']) {
+      const server = union('../../server/src/commands/presets.ts', n);
+      expect(server.length).toBeGreaterThan(1);
+      expect(union('./types.ts', n)).toEqual(server);
+    }
   });
 });

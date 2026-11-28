@@ -4,13 +4,15 @@ import { AttentionStrip } from '../components/AttentionStrip';
 import { ConfirmBulk } from '../components/ConfirmBulk';
 import { IpCards } from '../components/IpCards';
 import { KpiRow } from '../components/KpiRow';
+import { WarningStrip } from '../components/WarningStrip';
 import { SelectionBar, type BulkAction } from '../components/SelectionBar';
 import { StationGrid } from '../components/StationGrid';
 import { StationTable } from '../components/StationTable';
 import { navigate } from '../router';
 import { useSelection } from '../selection';
 import { useOverview } from '../store';
-import type { CommandLine } from '../types';
+import { dangerNote, isHigh } from '../presets';
+import type { CommandLine, PresetInfo } from '../types';
 
 function useNow(ms: number): number {
   const [now, setNow] = useState(() => Date.now());
@@ -26,7 +28,7 @@ export function Overview() {
   const { overview, live } = useOverview();
   const sel = useSelection();
   const now = useNow(5000);
-  const [presets, setPresets] = useState<Record<string, string>>({});
+  const [presets, setPresets] = useState<PresetInfo[]>([]);
   const [pending, setPending] = useState<{ names: string[]; action: BulkAction } | null>(null);
   const [results, setResults] = useState<CommandLine[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -41,7 +43,7 @@ export function Overview() {
     if (kept.length !== selected.size) setMany(kept);
   }, [known, selected, setMany]);
 
-  useEffect(() => { getPresets().then(setPresets).catch(() => {}); }, []);
+  useEffect(() => { getPresets().then((r) => setPresets(r.presets)).catch(() => {}); }, []);
 
   const run = async (names: string[], action: BulkAction) => {
     if (action.kind === 'terminal') {
@@ -51,7 +53,7 @@ export function Overview() {
     setResults([]); setNotice(null);
     try {
       for await (const line of streamCommands({
-        targets: names, spec: { kind: 'preset', name: action.name }, ...(names.length > 1 ? { confirm: names.length } : {}),
+        targets: names, spec: { kind: 'preset', name: action.name }, ...(names.length > 1 || isHigh(presets, action.name) ? { confirm: names.length } : {}),
       })) setResults((r) => [...r, line]);
     } catch (e) {
       setNotice(e instanceof ApiError ? (e.status === 409 ? 'Konfirmasi tidak cocok dengan jumlah STB; perintah tidak dijalankan' : e.message) : 'Gagal menjalankan perintah');
@@ -60,7 +62,7 @@ export function Overview() {
 
   const request = (action: BulkAction) => {
     const names = [...sel.selected];
-    if (names.length > 1 && action.kind === 'preset') setPending({ names, action });
+    if (action.kind === 'preset' && (names.length > 1 || isHigh(presets, action.name))) setPending({ names, action });
     else void run(names, action);
   };
 
@@ -87,6 +89,7 @@ export function Overview() {
       {overview.session.status !== 'valid' && <div className="banner">Sesi EarnApp tidak valid: data earning mungkin tidak terbarui.</div>}
       <KpiRow kpis={overview.kpis} stations={overview.stations} />
       <AttentionStrip items={overview.attention} onRepair={doRepair} />
+      <WarningStrip warnings={overview.warnings} onSelect={(n) => sel.setMany([n])} />
       {notice && <div className="banner">{notice}</div>}
       <StationGrid stations={overview.stations} selected={sel.selected} toggle={sel.toggle} setMany={sel.setMany} />
       <IpCards ipRanking={overview.ipRanking} sharedIps={overview.sharedIps} />
@@ -98,7 +101,7 @@ export function Overview() {
       <SelectionBar selected={[...sel.selected]} presets={presets} onClear={sel.clear} onAction={request} />
       <StationTable stations={overview.stations} selected={sel.selected} toggle={sel.toggle} setMany={sel.setMany} />
       {pending && (
-        <ConfirmBulk count={pending.names.length} onCancel={() => setPending(null)}
+        <ConfirmBulk count={pending.names.length} warning={pending.action.kind === 'preset' ? dangerNote(presets.find((p) => p.name === (pending.action as { name: string }).name)) : null} onCancel={() => setPending(null)}
           onConfirm={() => { const p = pending; setPending(null); void run(p.names, p.action); }} />
       )}
     </div>

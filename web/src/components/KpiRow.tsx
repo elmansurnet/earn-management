@@ -18,6 +18,8 @@ export function KpiRow({ kpis, stations }: { kpis: Kpis; stations?: StationRow[]
         <div className="v idle" data-testid="kpi-idle">{kpis.idle}</div><div className="s">tanpa tambahan earning</div></div>
       <div className="kpi"><div className="l">IP kembar</div>
         <div className="v dup" data-testid="kpi-shared">{kpis.sharedIpCount}</div><div className="s">IP publik dipakai &gt; 1 STB</div></div>
+      <div className="kpi"><div className="l">Pakai backup</div>
+        <div className="v bk" data-testid="kpi-backup">{kpis.backupCount}</div><div className="s">online lewat Wi-Fi backup</div></div>
     </div>
   );
 }

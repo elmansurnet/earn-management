@@ -4,9 +4,10 @@ import { ConfirmBulk } from '../components/ConfirmBulk';
 import { PresetPicker } from '../components/PresetPicker';
 import { TerminalView } from '../components/TerminalView';
 import { fmtTime } from '../format';
+import { dangerNote, isHigh } from '../presets';
 import { useRoute } from '../router';
 import { useOverview } from '../store';
-import type { AuditEntry, CommandBody, CommandDetail, CommandLine, CommandSummary } from '../types';
+import type { AuditEntry, CommandBody, CommandDetail, CommandLine, CommandSummary, PresetInfo } from '../types';
 
 const AUDIT_PAGE = 50;
 const HISTORY_PAGE = 20;
@@ -103,7 +104,7 @@ export function Commands() {
     () => new Set((route.query.get('stations') ?? '').split(',').map((s) => s.trim()).filter(Boolean)),
   );
   const [q, setQ] = useState('');
-  const [presets, setPresets] = useState<Record<string, string>>({});
+  const [presets, setPresets] = useState<PresetInfo[]>([]);
   const [mode, setMode] = useState<'preset' | 'shell'>('preset');
   const [preset, setPreset] = useState('');
   const [script, setScript] = useState('');
@@ -115,7 +116,7 @@ export function Commands() {
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [more, setMore] = useState(false);
 
-  useEffect(() => { getPresets().then(setPresets).catch(() => {}); }, []);
+  useEffect(() => { getPresets().then((r) => setPresets(r.presets)).catch(() => {}); }, []);
   useEffect(() => {
     getAudit(AUDIT_PAGE, undefined).then((rows) => { setAudit(rows); setMore(rows.length >= AUDIT_PAGE); }).catch(() => {});
   }, []);
@@ -155,13 +156,14 @@ export function Commands() {
   };
 
   const request = () => {
+    const high = mode === 'preset' && isHigh(presets, preset);
     const body: CommandBody = {
       targets,
       spec: mode === 'preset' ? { kind: 'preset', name: preset } : { kind: 'shell', script: script.trim() },
       timeoutS: timeoutNum,
-      ...(targets.length > 1 ? { confirm: targets.length } : {}),
+      ...(targets.length > 1 || high ? { confirm: targets.length } : {}),
     };
-    if (targets.length > 1) setPending(body); // snapshot; nothing is sent until the count is typed
+    if (targets.length > 1 || high) setPending(body); // snapshot; nothing is sent until the count is typed
     else void run(body);
   };
 
@@ -219,7 +221,7 @@ export function Commands() {
         {more && <div className="acts-row"><button className="btn" onClick={loadMore}>Muat lebih banyak</button></div>}
       </div>
       {pending && (
-        <ConfirmBulk count={pending.targets.length} onCancel={() => setPending(null)}
+        <ConfirmBulk count={pending.targets.length} warning={pending.spec.kind === 'preset' ? dangerNote(presets.find((p) => p.name === pending.spec.name)) : null} onCancel={() => setPending(null)}
           onConfirm={() => { const p = pending; setPending(null); void run(p); }} />
       )}
     </div>

@@ -1,13 +1,14 @@
 import { useState } from 'react';
+import { groupPresets, presetLabel } from '../presets';
+import type { PresetInfo } from '../types';
 
 export type BulkAction = { kind: 'preset'; name: string } | { kind: 'terminal' };
 
 export function SelectionBar({ selected, presets, onClear, onAction }: {
-  selected: string[]; presets: Record<string, string>; onClear: () => void; onAction: (a: BulkAction) => void;
+  selected: string[]; presets: PresetInfo[]; onClear: () => void; onAction: (a: BulkAction) => void;
 }) {
   const [open, setOpen] = useState(false);
   if (selected.length === 0) return null;
-  const extra = Object.entries(presets).filter(([k]) => k !== 'restart_earnapp' && k !== 'reboot');
   return (
     <div className="selbar" data-testid="selection-bar">
       <span className="n">{selected.length} STB dipilih</span>
@@ -18,8 +19,16 @@ export function SelectionBar({ selected, presets, onClear, onAction }: {
         <button className="btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>Perintah ▾</button>
         {open && (
           <div className="menu" role="menu">
-            {extra.map(([k, label]) => (
-              <button key={k} role="menuitem" onClick={() => { setOpen(false); onAction({ kind: 'preset', name: k }); }}>{label}</button>
+            {groupPresets(presets).map((g) => (
+              <div key={g.category} role="group" aria-label={g.category}>
+                <div className="mgroup" aria-hidden="true">{g.category}</div>
+                {g.items.map((p) => (
+                  <button key={p.name} role="menuitem" onClick={() => { setOpen(false); onAction({ kind: 'preset', name: p.name }); }}>
+                    {presetLabel(p)}
+                    {p.danger !== 'none' && <small className={`mdesc ${p.danger}`}>{p.description}</small>}
+                  </button>
+                ))}
+              </div>
             ))}
           </div>
         )}

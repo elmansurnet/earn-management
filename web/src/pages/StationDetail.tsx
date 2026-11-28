@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { ApiError, getStation, reenroll, repair, streamCommands } from '../api';
 import { Sparkline } from '../components/Sparkline';
 import { TerminalView } from '../components/TerminalView';
-import { CAUSE_LABEL, fmtDuration, fmtTime, STATUS_LABEL } from '../format';
+import { ConfirmBulk } from '../components/ConfirmBulk';
+import { LinkBadge } from '../components/LinkBadge';
+import { CAUSE_LABEL, fmtDuration, fmtTime, LINK_LABEL, STATUS_LABEL } from '../format';
 import type { StationDetail as Detail, Status } from '../types';
 
 const PILL: Record<Status, string> = { earning: 'ok', idle: 'idle', disconnected: 'bad', offline: 'off' };
@@ -14,7 +16,7 @@ export function StationDetail({ name }: { name: string }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [term, setTerm] = useState<'none' | 'station' | 'breakglass'>('none');
-  const [rebootArmed, setRebootArmed] = useState(false);
+  const [rebootOpen, setRebootOpen] = useState(false);
   const [repairArmed, setRepairArmed] = useState(false);
   const [reenrollArmed, setReenrollArmed] = useState(false);
 
@@ -30,7 +32,7 @@ export function StationDetail({ name }: { name: string }) {
     setNotice(null);
     try {
       let last = '';
-      for await (const l of streamCommands({ targets: [name], spec: { kind: 'preset', name: preset } })) {
+      for await (const l of streamCommands({ targets: [name], spec: { kind: 'preset', name: preset }, ...(preset === 'reboot' ? { confirm: 1 } : {}) })) {
         last = 'error' in l.result ? `Gagal: ${l.result.error}` : l.result.timed_out ? 'Timeout' : l.result.exit_code === 0 ? 'Berhasil' : `Selesai dengan exit ${l.result.exit_code}`;
       }
       setNotice(last || 'Perintah dikirim');
@@ -57,12 +59,6 @@ export function StationDetail({ name }: { name: string }) {
     try { await reenroll(name); setNotice(`Enroll ulang diizinkan untuk ${name}: pasang ulang agent dengan enroll token`); } catch (e) { setNotice(e instanceof ApiError ? e.message : 'Gagal mengizinkan enroll ulang'); }
   };
 
-  const doReboot = () => {
-    if (!rebootArmed) { setRebootArmed(true); return; }
-    setRebootArmed(false);
-    void runPreset('reboot');
-  };
-
   if (error) return <div className="ea"><div className="banner">{error}</div></div>;
   if (!d) return <div className="ea"><div className="mut">Memuat data…</div></div>;
 
@@ -82,7 +78,7 @@ export function StationDetail({ name }: { name: string }) {
       <div className="acts-row">
         <button className="btn pri" onClick={clickRepair} onBlur={() => setRepairArmed(false)}>{repairArmed ? 'Klik lagi: STB sehat, tetap perbaiki?' : 'Perbaiki sekarang'}</button>
         <button className="btn" onClick={() => void runPreset('restart_earnapp')}>Restart EarnApp</button>
-        <button className="btn dng" onClick={doReboot} onBlur={() => setRebootArmed(false)}>{rebootArmed ? 'Klik lagi untuk reboot' : 'Reboot'}</button>
+        <button className="btn dng" onClick={() => setRebootOpen(true)}>Reboot</button>
         <button className="btn" onClick={() => setTerm((t) => (t === 'station' ? 'none' : 'station'))}>Terminal</button>
         <button className="btn dng" onClick={() => setTerm((t) => (t === 'breakglass' ? 'none' : 'breakglass'))}>SSH darurat</button>
         <button className="btn" onClick={() => void clickReenroll()} onBlur={() => setReenrollArmed(false)}>{reenrollArmed ? 'Klik lagi untuk izinkan enroll ulang' : 'Izinkan enroll ulang'}</button>
@@ -93,6 +89,28 @@ export function StationDetail({ name }: { name: string }) {
           <TerminalView key={term} url={term === 'station' ? `/terminal/${enc}` : `/breakglass/${enc}`} />
         </div>
       )}
+      <div className="sec" data-testid="link-section">
+        <h3>Jaringan</h3>
+        <div className="ip"><span className="mut">Mode</span><b style={{ width: 'auto' }}>{s.linkMode === 'primary' ? 'Utama' : LINK_LABEL[s.linkMode]}</b>
+          {s.linkMode === 'unknown' && <span className="mut">data link belum ada atau lebih dari 5 menit</span>}</div>
+        <div className="ip"><span className="mut">SSID aktif</span><b style={{ width: 'auto' }}>{s.linkSsid ?? '—'}</b></div>
+        {s.linkSince !== null && <div className="ip"><span className="mut">Sejak</span><span>{fmtTime(s.linkSince)}</span></div>}
+        {d.linkHistory[0]?.to === null && d.linkHistory[0].reason && <div className="ip"><span className="mut">Alasan</span><span>{d.linkHistory[0].reason}</span></div>}
+        <h3>Riwayat pindah jalur</h3>
+        {d.linkHistory.length === 0 && <div className="mut">Belum ada perpindahan jalur.</div>}
+        {d.linkHistory.length > 0 && (
+          <table><thead><tr><th>Dari</th><th>Sampai</th><th>Durasi</th><th>Mode</th><th>SSID</th><th>Alasan</th></tr></thead><tbody>
+            {d.linkHistory.map((l, i) => (
+              <tr key={i} data-testid={`linkhist-${i}`}>
+                <td>{fmtTime(l.from)}</td><td>{l.to === null ? 'berlangsung' : fmtTime(l.to)}</td>
+                <td>{fmtDuration(((l.to ?? now) - l.from) / 1000)}</td>
+                <td>{l.mode === 'primary' ? 'Utama' : <LinkBadge mode={l.mode} ssid={null} />}</td>
+                <td>{l.ssid ?? '—'}</td><td className="mut">{l.reason ?? '—'}</td>
+              </tr>
+            ))}
+          </tbody></table>
+        )}
+      </div>
       <div className="split">
         <div className="sec"><h3>CPU <span className="mut">24 jam · {range(cpu, '%')}</span></h3><Sparkline points={cpu} width={420} height={48} label="CPU" /></div>
         <div className="sec"><h3>Suhu <span className="mut">24 jam · {range(temp, '°')}</span></h3><Sparkline points={temp} width={420} height={48} label="suhu" /></div>
@@ -129,6 +147,10 @@ export function StationDetail({ name }: { name: string }) {
         {d.events.length === 0 && <div className="mut">Tidak ada kejadian.</div>}
         {d.events.map((e, i) => <div key={i} className="ip"><span className="mut">{fmtTime(e.ts)}</span><b style={{ width: 'auto' }}>{e.kind}</b><span>{e.detail}</span></div>)}
       </div>
+      {rebootOpen && (
+        <ConfirmBulk count={1} warning="Menghidupkan ulang STB; koneksi terputus beberapa menit."
+          onCancel={() => setRebootOpen(false)} onConfirm={() => { setRebootOpen(false); void runPreset('reboot'); }} />
+      )}
     </div>
   );
 }

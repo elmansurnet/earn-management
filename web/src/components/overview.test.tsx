@@ -8,15 +8,18 @@ import { StationTable } from './StationTable';
 import { SelectionBar } from './SelectionBar';
 import { ConfirmBulk } from './ConfirmBulk';
 import { IpCards } from './IpCards';
-import type { AttentionItem, Kpis, StationRow, Status } from '../types';
+import { WarningStrip } from './WarningStrip';
+import { LinkBadge } from './LinkBadge';
+import type { AttentionItem, Kpis, LinkWarning, PresetInfo, StationRow, Status } from '../types';
 
+const P = (n: string, label: string, danger: PresetInfo['danger'] = 'none'): PresetInfo => ({ name: n, label, category: 'Sistem', danger, description: '' });
 const name = (i: number) => `STBMANS-${String(i).padStart(3, '0')}`;
 
 function station(i: number, status: Status = 'earning', extra: Partial<StationRow> = {}): StationRow {
   return {
     name: name(i), status, cpuPct: 10, tempC: 48, uptimeS: 3600, earnappUptimeMs: 7_200_000,
     localIp: `192.168.1.${100 + i}`, publicIp: `125.164.1.${i}`, earned24h: 0.25, sharedIp: false,
-    autoRepair: true, ...extra,
+    autoRepair: true, linkMode: 'primary', linkSsid: 'WIFI.ID', linkSince: null, ...extra,
   };
 }
 
@@ -31,7 +34,7 @@ const stations: StationRow[] = Array.from({ length: 24 }, (_, k) => {
   return station(i);
 });
 
-const kpis: Kpis = { online: 23, total: 24, earnedToday: 8.42, avgEarnappUptimeMs: 78_000_000, avgStbUptimeS: 360_000, idle: 6, sharedIpCount: 2 };
+const kpis: Kpis = { online: 23, total: 24, earnedToday: 8.42, avgEarnappUptimeMs: 78_000_000, avgStbUptimeS: 360_000, idle: 6, sharedIpCount: 2, backupCount: 2 };
 
 function Harness({ initial = [] as string[], list = stations }: { initial?: string[]; list?: StationRow[] }) {
   const sel = useSelection();
@@ -40,7 +43,7 @@ function Harness({ initial = [] as string[], list = stations }: { initial?: stri
   return (
     <div>
       <StationGrid stations={list} selected={sel.selected} toggle={sel.toggle} setMany={sel.setMany} />
-      <SelectionBar selected={[...sel.selected]} presets={{ status: 'Cek status' }} onClear={sel.clear} onAction={() => {}} />
+      <SelectionBar selected={[...sel.selected]} presets={[P('status', 'Cek status')]} onClear={sel.clear} onAction={() => {}} />
       <StationTable stations={list} selected={sel.selected} toggle={sel.toggle} setMany={sel.setMany} />
     </div>
   );
@@ -109,7 +112,7 @@ describe('selection grid <-> table', () => {
 describe('SelectionBar actions', () => {
   it('offers restart, preset menu, terminal, reboot, cancel', () => {
     const onAction = vi.fn();
-    render(<SelectionBar selected={['A', 'B']} presets={{ status: 'Cek status', reboot: 'Reboot perangkat', restart_earnapp: 'Restart EarnApp' }} onClear={() => {}} onAction={onAction} />);
+    render(<SelectionBar selected={['A', 'B']} presets={[P('status', 'Cek status'), P('reboot', 'Reboot perangkat', 'high'), P('restart_earnapp', 'Restart EarnApp', 'caution')]} onClear={() => {}} onAction={onAction} />);
     fireEvent.click(screen.getByRole('button', { name: 'Restart EarnApp' }));
     expect(onAction).toHaveBeenLastCalledWith({ kind: 'preset', name: 'restart_earnapp' });
     fireEvent.click(screen.getByRole('button', { name: /Perintah/ }));
@@ -289,5 +292,111 @@ describe('tile accessibility', () => {
     expect(tile(12)).toHaveAttribute('aria-label', 'STBMANS-012, idle');
     expect(tile(1)).toHaveAttribute('aria-label', 'STBMANS-001, earning');
     expect(tile(20)).toHaveAttribute('aria-label', 'STBMANS-020, earning, IP kembar');
+  });
+});
+
+describe('Wi-Fi backup visibility', () => {
+  const withBackup: StationRow[] = stations.map((s) => {
+    if (s.name === name(4)) return { ...s, linkMode: 'backup_wifi' as const, linkSsid: 'BACKUP-NET', linkSince: 1 };
+    if (s.name === name(5)) return { ...s, linkMode: 'failover' as const, linkSsid: null };
+    if (s.name === name(6)) return { ...s, linkMode: 'tether' as const };
+    if (s.name === name(8)) return { ...s, linkMode: 'unknown' as const, linkSsid: null };
+    if (s.name === name(10)) return { ...s, linkMode: 'backup_wifi' as const, linkSsid: 'BACKUP-NET', status: 'idle' as const };
+    return s;
+  });
+
+  it('KPI "Pakai backup" shows backupCount', () => {
+    render(<KpiRow kpis={kpis} />);
+    expect(screen.getByText('Pakai backup')).toBeInTheDocument();
+    expect(screen.getByTestId('kpi-backup')).toHaveTextContent('2');
+  });
+
+  it('tile of a backup station has data-link, keeps its status and says "Wi-Fi backup" in text', () => {
+    render(<Harness list={withBackup} />);
+    expect(tile(4)).toHaveAttribute('data-link', 'backup_wifi');
+    expect(tile(4)).toHaveAttribute('data-status', 'earning');
+    expect(tile(4).getAttribute('aria-label')).toMatch(/Wi-Fi backup/);
+    expect(tile(4).getAttribute('aria-label')).toMatch(/BACKUP-NET/);
+    expect(tile(4).getAttribute('title')).toMatch(/Wi-Fi backup/);
+    expect(tile(10)).toHaveAttribute('data-status', 'idle');
+    expect(tile(1)).toHaveAttribute('data-link', 'primary');
+    expect(tile(1).getAttribute('aria-label')).not.toMatch(/backup/i);
+  });
+
+  it('chip "Wi-Fi backup 2" shows only backup rows', () => {
+    render(<Harness list={withBackup} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Wi-Fi backup 2' }));
+    expect(rowOrder().sort()).toEqual([name(10), name(4)]);
+  });
+
+  it('table column "Jaringan" shows a text badge with SSID; primary shows no badge, unknown shows a dash', () => {
+    render(<Harness list={withBackup} />);
+    expect(screen.getByRole('columnheader', { name: /Jaringan/ })).toBeInTheDocument();
+    const r4 = screen.getByTestId('row-' + name(4));
+    expect(r4).toHaveTextContent('Backup Wi-Fi');
+    expect(r4).toHaveTextContent('BACKUP-NET');
+    expect(screen.getByTestId('row-' + name(5))).toHaveTextContent('Failover');
+    expect(screen.getByTestId('row-' + name(6))).toHaveTextContent('Tethering USB');
+    expect(within(screen.getByTestId('row-' + name(1))).queryByText(/Backup Wi-Fi|Failover|Tethering/)).toBeNull();
+    expect(screen.getByTestId('link-' + name(8))).toHaveTextContent('-');
+  });
+
+  it('LinkBadge renders the SSID as text, never markup', () => {
+    const { container } = render(<LinkBadge mode="backup_wifi" ssid="<img src=x onerror=alert(1)>" />);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container).toHaveTextContent('<img src=x onerror=alert(1)>');
+  });
+
+  it('LinkBadge primary renders no badge', () => {
+    const { container } = render(<LinkBadge mode="primary" ssid="WIFI.ID" />);
+    expect(container.querySelector('.lbadge')).toBeNull();
+  });
+});
+
+describe('WarningStrip', () => {
+  const ws: LinkWarning[] = [
+    { name: name(4), kind: 'backup_wifi', since: Date.now() - 600_000, ssid: 'BACKUP-NET', reason: 'wifiid down' },
+    { name: name(5), kind: 'failover', since: Date.now() - 60_000, ssid: null, reason: null },
+  ];
+
+  it('renders nothing without warnings', () => {
+    const { container } = render(<WarningStrip warnings={[]} onSelect={() => {}} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('lists warnings as text, informational (not the attention styling), and click selects the station', () => {
+    const onSelect = vi.fn();
+    const { container } = render(<WarningStrip warnings={ws} onSelect={onSelect} />);
+    expect(container.querySelector('.attn')).toBeNull();
+    expect(container.querySelector('.warnstrip')).not.toBeNull();
+    expect(screen.getByText(/Info jaringan \(2\)/)).toBeInTheDocument();
+    const row = screen.getByTestId('warn-' + name(4));
+    expect(row).toHaveTextContent('Wi-Fi backup');
+    expect(row).toHaveTextContent('BACKUP-NET');
+    expect(row).toHaveTextContent('wifiid down');
+    expect(screen.getByTestId('warn-' + name(5))).toHaveTextContent('Failover');
+    fireEvent.click(within(row).getByRole('button', { name: new RegExp(name(4)) }));
+    expect(onSelect).toHaveBeenCalledWith(name(4));
+  });
+});
+
+describe('SelectionBar preset menu', () => {
+  const presets: PresetInfo[] = [
+    { name: 'restart_earnapp', label: 'Restart EarnApp', category: 'EarnApp', danger: 'caution', description: 'Memulai ulang layanan EarnApp.' },
+    { name: 'bk_diag', label: 'Diagnosa Wi-Fi backup', category: 'Wi-Fi backup', danger: 'none', description: 'Diagnosa.' },
+    { name: 'bk_switch', label: 'Pindah ke Wi-Fi backup (10 menit)', category: 'Wi-Fi backup', danger: 'high', description: 'Memindahkan STB ke Wi-Fi backup.' },
+    { name: 'status', label: 'Cek status', category: 'Sistem', danger: 'none', description: 'Uptime.' },
+    { name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'Menghidupkan ulang STB.' },
+  ];
+  it('groups by category and marks high presets with text', () => {
+    const onAction = vi.fn();
+    render(<SelectionBar selected={['A']} presets={presets} onClear={() => {}} onAction={onAction} />);
+    fireEvent.click(screen.getByRole('button', { name: /Perintah/ }));
+    expect(screen.getByRole('group', { name: 'Wi-Fi backup' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Sistem' })).toBeInTheDocument();
+    const high = screen.getByRole('menuitem', { name: /Pindah ke Wi-Fi backup/ });
+    expect(high).toHaveTextContent('⛔');
+    fireEvent.click(high);
+    expect(onAction).toHaveBeenLastCalledWith({ kind: 'preset', name: 'bk_switch' });
   });
 });

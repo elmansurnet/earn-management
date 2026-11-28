@@ -1,18 +1,19 @@
 import { useMemo, useState } from 'react';
 import { Link } from './Link';
+import { LinkBadge } from './LinkBadge';
 import { CAUSE_LABEL, fmtDuration, fmtMoney, STATUS_LABEL } from '../format';
 import type { StationRow, Status } from '../types';
 import type { PickProps } from './StationGrid';
 
-type Chip = 'all' | 'disconnected' | 'idle' | 'dup' | 'hot';
-type Key = 'name' | 'status' | 'cpuPct' | 'tempC' | 'uptimeS' | 'earnappUptimeMs' | 'localIp' | 'publicIp' | 'earned24h';
+type Chip = 'all' | 'disconnected' | 'idle' | 'dup' | 'backup' | 'hot';
+type Key = 'name' | 'status' | 'linkMode' | 'cpuPct' | 'tempC' | 'uptimeS' | 'earnappUptimeMs' | 'localIp' | 'publicIp' | 'earned24h';
 
 const RANK: Record<Status, number> = { disconnected: 0, offline: 1, idle: 2, earning: 3 };
 const PILL: Record<Status, string> = { earning: 'ok', idle: 'idle', disconnected: 'bad', offline: 'off' };
 const HOT_C = 60;
 
 const COLS: { key: Key; label: string }[] = [
-  { key: 'name', label: 'STB' }, { key: 'status', label: 'Status' }, { key: 'cpuPct', label: 'CPU' }, { key: 'tempC', label: 'Suhu' },
+  { key: 'name', label: 'STB' }, { key: 'status', label: 'Status' }, { key: 'linkMode', label: 'Jaringan' }, { key: 'cpuPct', label: 'CPU' }, { key: 'tempC', label: 'Suhu' },
   { key: 'uptimeS', label: 'Up STB' }, { key: 'earnappUptimeMs', label: 'Up EarnApp' }, { key: 'localIp', label: 'IP lokal' },
   { key: 'publicIp', label: 'IP publik' }, { key: 'earned24h', label: 'Earning 24j' },
 ];
@@ -37,6 +38,7 @@ export function StationTable({ stations, selected, toggle, setMany }: PickProps)
     disconnected: stations.filter((s) => s.status === 'disconnected').length,
     idle: stations.filter((s) => s.status === 'idle').length,
     dup: stations.filter((s) => s.sharedIp).length,
+    backup: stations.filter((s) => s.linkMode === 'backup_wifi').length,
   }), [stations]);
 
   const rows = useMemo(() => {
@@ -45,6 +47,7 @@ export function StationTable({ stations, selected, toggle, setMany }: PickProps)
       if (chip === 'disconnected' && s.status !== 'disconnected') return false;
       if (chip === 'idle' && s.status !== 'idle') return false;
       if (chip === 'dup' && !s.sharedIp) return false;
+      if (chip === 'backup' && s.linkMode !== 'backup_wifi') return false;
       if (chip === 'hot' && !((s.tempC ?? 0) > HOT_C)) return false;
       return !needle || [s.name, s.localIp, s.publicIp].some((v) => v?.toLowerCase().includes(needle));
     });
@@ -55,7 +58,7 @@ export function StationTable({ stations, selected, toggle, setMany }: PickProps)
   }, [stations, chip, q, sort]);
 
   const allSel = rows.length > 0 && rows.every((r) => selected.has(r.name));
-  const chips: [Chip, string][] = [['all', 'Semua'], ['disconnected', 'Putus'], ['idle', 'Idle'], ['dup', 'IP kembar'], ['hot', 'Suhu > 60°']];
+  const chips: [Chip, string][] = [['all', 'Semua'], ['disconnected', 'Putus'], ['idle', 'Idle'], ['dup', 'IP kembar'], ['backup', 'Wi-Fi backup'], ['hot', 'Suhu > 60°']];
 
   return (
     <div className="sec">
@@ -93,6 +96,7 @@ export function StationTable({ stations, selected, toggle, setMany }: PickProps)
                 <td><input type="checkbox" aria-label={`Pilih ${s.name}`} checked={sel} onChange={() => toggle(s.name)} /></td>
                 <td><Link to={`/stations/${encodeURIComponent(s.name)}`}><b>{s.name}</b></Link></td>
                 <td><span className={`pill ${PILL[s.status]}`}>{STATUS_LABEL[s.status]}{s.cause && bad ? ` · ${CAUSE_LABEL[s.cause]}` : ''}</span></td>
+                <td data-testid={`link-${s.name}`}><LinkBadge mode={s.linkMode} ssid={s.linkSsid} /></td>
                 <td className={off ? 'mut' : ''}>{s.cpuPct === null ? '—' : `${Math.round(s.cpuPct)}%`}</td>
                 <td className={s.tempC === null ? 'mut' : s.tempC > 70 ? 'hot' : s.tempC > HOT_C ? 'warm' : ''}>{s.tempC === null ? '—' : `${Math.round(s.tempC)}°`}</td>
                 <td className={s.uptimeS === null ? 'mut' : ''}>{fmtDuration(s.uptimeS)}</td>

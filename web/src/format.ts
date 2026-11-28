@@ -1,4 +1,4 @@
-import type { Cause, Status } from './types';
+import type { Cause, LinkMode, Status } from './types';
 
 /** Indonesian duration: h = hari, j = jam, m = menit. */
 export function fmtDuration(totalSeconds: number | null): string {
@@ -31,3 +31,7 @@ export function tileLabel(name: string): string {
 }
 
 export const fmtTime = (ts: number): string => new Date(ts).toLocaleString('id-ID', { hour12: false });
+
+export const LINK_LABEL: Record<LinkMode, string> = {
+  primary: 'Utama', backup_wifi: 'Backup Wi-Fi', failover: 'Failover', tether: 'Tethering USB', wired: 'Kabel', unknown: '-',
+};

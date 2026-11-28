@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError, getCommand, getCommands, LOGOUT_EVENT, reenroll, repair, setCsrf, streamCommands } from './api';
+import { api, ApiError, getCommand, getCommands, getPresets, LOGOUT_EVENT, reenroll, repair, setCsrf, streamCommands } from './api';
 import type { CommandBody, CommandLine } from './types';
 
 const enc = new TextEncoder();
@@ -181,5 +181,19 @@ describe('final review: heartbeat, repair confirm, history, re-enroll', () => {
       ['/api/commands?limit=20&before=1234', 'GET'], ['/api/commands/abc-1', 'GET'], ['/api/stations/STB%201/reenroll', 'POST'],
     ]);
     expect(headersOf(2)['x-csrf-token']).toBe('tok');
+  });
+});
+
+describe('getPresets', () => {
+  it('returns labels and the categorized presets', async () => {
+    const presets = [{ name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'x' }];
+    fetchMock.mockImplementation(async () => json({ labels: { reboot: 'Reboot perangkat' }, presets }));
+    expect(await getPresets()).toEqual({ labels: { reboot: 'Reboot perangkat' }, presets });
+  });
+
+  it('falls back to a flat list (reboot stays high) when the server sends no presets', async () => {
+    fetchMock.mockImplementation(async () => json({ labels: { reboot: 'Reboot', status: 'Status' } }));
+    const r = await getPresets();
+    expect(r.presets.map((p) => [p.name, p.danger])).toEqual([['reboot', 'high'], ['status', 'none']]);
   });
 });
