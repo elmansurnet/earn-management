@@ -326,7 +326,7 @@ describe('Wi-Fi backup visibility', () => {
   it('chip "Wi-Fi backup 2" shows only backup rows', () => {
     render(<Harness list={withBackup} />);
     fireEvent.click(screen.getByRole('button', { name: 'Wi-Fi backup 2' }));
-    expect(rowOrder().sort()).toEqual([name(10), name(4)]);
+    expect(rowOrder().sort()).toEqual([name(4), name(10)]);
   });
 
   it('table column "Jaringan" shows a text badge with SSID; primary shows no badge, unknown shows a dash', () => {

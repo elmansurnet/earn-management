@@ -26,5 +26,5 @@ export function isHigh(presets: PresetInfo[], name: string): boolean {
 /** Short warning text shown before a caution/high preset is sent; null for harmless presets. */
 export function dangerNote(p: PresetInfo | undefined): string | null {
   if (!p || p.danger === 'none') return null;
-  return p.danger === 'high' ? `Berisiko tinggi, konfirmasi ketik wajib. ${p.description}` : `Hati-hati: ${p.description}`;
+  return p.danger === 'high' ? `Berisiko tinggi. Konfirmasi ketik wajib. ${p.description}` : `Hati-hati: ${p.description}`;
 }

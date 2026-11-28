@@ -218,7 +218,7 @@ describe('Overview Wi-Fi backup and danger levels', () => {
       warnings: [{ name: 'STBMANS-002', kind: 'backup_wifi', since: Date.now(), ssid: 'BK', reason: null }],
     });
     expect(screen.getByText(/Info jaringan \(1\)/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /STBMANS-002/ }));
+    fireEvent.click(within(screen.getByTestId('warn-STBMANS-002')).getByRole('button', { name: 'STBMANS-002' }));
     expect(screen.getByText('1 STB dipilih')).toBeInTheDocument();
     expect(tile(2)).toHaveAttribute('data-selected', 'true');
   });
