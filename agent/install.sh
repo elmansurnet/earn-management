@@ -2,7 +2,7 @@
 # Installs the EarnApp Management agent on an STB (arm64, systemd).
 set -euo pipefail
 
-SERVER="" TOKEN="" TOKEN_FILE="" STATION="" BINARY="" DRY=0
+SERVER="" TOKEN="" TOKEN_FILE="" STATION="" BINARY="" DRY=0 SKIP=0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE=/etc/earnapp-agent.env
 STATE_DIR=/etc/earnapp-agent      # the agent saves its per-STB token here (state, mode 600)
@@ -24,6 +24,7 @@ Required:
 
 Options:
   --binary PATH    arm64 agent binary (default: ./earnapp-agent-linux-arm64 next to this script)
+  --skip-if-installed  exit 0 without changing anything when the agent is already installed and active
   --dry-run        print what would be done; change nothing (works as non-root)
   -h, --help       show this help
 USAGE
@@ -39,6 +40,7 @@ while [ $# -gt 0 ]; do
     --station) [ $# -ge 2 ] || die "--station needs a value"; STATION="$2"; shift 2 ;;
     --binary) [ $# -ge 2 ] || die "--binary needs a value"; BINARY="$2"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
+    --skip-if-installed) SKIP=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
   esac
@@ -85,6 +87,8 @@ if [ "$DRY" -eq 1 ]; then
   echo "SERVER_URL=$SERVER"
   echo "TOKEN=***"
   echo "STATION=$STATION"
+  [ "$SKIP" -eq 0 ] || echo "[dry-run] --skip-if-installed: would exit 0 if $BIN_DEST exists and earnapp-agent is active"
+  [ -x /usr/local/bin/wifiid-stb ] || echo "[dry-run] warning: /usr/local/bin/wifiid-stb not found on this machine (install-wifiid-stb.sh not run yet?)"
   echo "[dry-run] would install $SCRIPT_DIR/earnapp-agent.service -> $UNIT_DEST"
   echo "[dry-run] would run: systemctl daemon-reload && systemctl enable --now earnapp-agent"
   exit 0
@@ -92,6 +96,13 @@ fi
 
 [ "$(id -u)" -eq 0 ] || die "must run as root (try: sudo bash install.sh ...)"
 command -v systemctl >/dev/null 2>&1 || die "systemctl not found (systemd required)"
+if [ "$SKIP" -eq 1 ] && [ -x "$BIN_DEST" ] && systemctl is-active --quiet earnapp-agent 2>/dev/null; then
+  echo "earnapp-agent sudah terpasang dan aktif; dilewati (already installed, skipping)."
+  exit 0
+fi
+if [ ! -x /usr/local/bin/wifiid-stb ]; then
+  echo "install.sh: WARNING: /usr/local/bin/wifiid-stb not found; presets wifiid_* and bk_* will fail until install-wifiid-stb.sh is run (continuing)." >&2
+fi
 [ -f "$BINARY" ] || die "agent binary not found: $BINARY (use --binary)"
 [ -f "$SCRIPT_DIR/earnapp-agent.service" ] || die "earnapp-agent.service not found next to install.sh"
 

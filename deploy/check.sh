@@ -228,6 +228,110 @@ check "README: swap, tailscale, TRUST_PROXY_HOPS, sqlite3 .backup" bash -c "grep
 check ".env.example has no long secret-looking values" bash -c "test -f deploy/.env.example && ! grep -Eq '=[A-Za-z0-9+/]{32,}' deploy/.env.example"
 check "gen-auth CLI source exists" test -f server/src/cli/gen-auth.ts
 
+
+# ---- Task 21: beginner guide, Apache snippet, fleet installer ----
+AP=deploy/apache-aapanel.conf
+F=agent/install-fleet.sh
+G=docs/PANDUAN-DEPLOYMENT.md
+for f in $AP $F $G docs/PANDUAN-STB.md; do check "file exists: $f" test -f "$f"; done
+# apache snippet
+check "apache: ProxyPass" has $AP '^[[:space:]]*ProxyPass[[:space:]]'
+check "apache: ProxyPassReverse" has $AP '^[[:space:]]*ProxyPassReverse[[:space:]]'
+check "apache: RewriteRule .* ws://" has $AP '^[[:space:]]*RewriteRule \.\* ws://'
+check "apache: websocket upgrade condition" has $AP 'RewriteCond %\{HTTP:Upgrade\} =websocket'
+check "apache: proxy_wstunnel module comment" has $AP '^#.*proxy_wstunnel'
+for m in proxy proxy_http rewrite headers; do check "apache: module comment $m" has $AP "^#.*[[:space:]]$m([[:space:]]|\$)"; done
+for loc in live agent terminal breakglass; do check "apache: websocket path /$loc" has $AP "^[[:space:]]*RewriteCond %\{REQUEST_URI\}.*$loc"; done
+APT=$(sed -n 's/^[[:space:]]*ProxyTimeout[[:space:]]*\([0-9]*\).*/\1/p' $AP 2>/dev/null | head -1)
+if [ -n "${APT:-}" ] && [ "$APT" -ge 3600 ]; then pass "apache: ProxyTimeout >= 3600"; else fail "apache: ProxyTimeout >= 3600"; fi
+check "apache: ProxyPreserveHost On" has $AP '^[[:space:]]*ProxyPreserveHost On'
+check "apache: X-Forwarded-Proto" has $AP 'RequestHeader set X-Forwarded-Proto'
+check "apache: /api/commands flushpackets=on" has $AP 'ProxyPass[[:space:]]+/api/commands[[:space:]].*flushpackets=on'
+check "apache: no 0.0.0.0 upstream" bash -c "! grep -v '^[[:space:]]*#' $AP | grep -q '0\.0\.0\.0'"
+# install.sh additions
+check "install.sh --help shows --skip-if-installed" bash -c "bash $I --help | grep -q -- --skip-if-installed"
+check "install.sh: wifiid-stb warning" has $I '/usr/local/bin/wifiid-stb'
+# fleet installer
+check "fleet: bash -n" bash -n $F
+check "fleet: set -euo pipefail" has $F '^set -euo pipefail'
+check "fleet: token via umask 077 remote file" has $F 'umask 077'
+check "fleet: --tailscale transport" has $F '\-\-tailscale\)'
+if command -v shellcheck >/dev/null 2>&1; then check "fleet: shellcheck" shellcheck $F; else skip "shellcheck agent/install-fleet.sh (shellcheck not installed)"; fi
+FH=$(bash $F --help 2>&1); RC=$?
+if [ $RC -eq 0 ]; then pass "fleet --help exits 0"; else fail "fleet --help exits 0 (rc=$RC)"; fi
+for o in --hosts --server --token-file --dry-run --jobs --binary --user --tailscale; do
+  if echo "$FH" | grep -q -- "$o"; then pass "fleet --help shows $o"; else fail "fleet --help shows $o"; fi
+done
+OUT=$(bash $F 2>&1); RC=$?
+if [ $RC -ne 0 ] && echo "$OUT" | grep -qi 'missing'; then pass "fleet: missing options -> non-zero + message"; else fail "fleet: missing options -> non-zero + message"; fi
+FT=$(mktemp -d); mkdir -p "$FT/bin"
+for c in ssh scp tailscale; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s/calls.log"\nexit 1\n' "$c" "$FT" > "$FT/bin/$c"; chmod +x "$FT/bin/$c"
+done
+printf '# daftar STB\n\nstb-01\nstb-02,Rumah-A   # komentar\r\n' > "$FT/hosts"
+printf 'bad host!\n' > "$FT/hosts-bad"
+printf 'fakebinary' > "$FT/bin-arm64"
+FSECRET=FleetSecr3tTok
+printf '%s\n' "$FSECRET" > "$FT/tok"; chmod 600 "$FT/tok"
+FARGS=(--server ws://100.64.0.1:3000/agent --token-file "$FT/tok" --binary "$FT/bin-arm64")
+if [ -x "$FT/bin/ssh" ] && [ "$(stat -c %a "$FT/tok")" = 600 ]; then
+  OUT=$(PATH="$FT/bin:$PATH" bash $F --dry-run --hosts "$FT/hosts" "${FARGS[@]}" 2>&1); RC=$?
+  if [ $RC -eq 0 ]; then pass "fleet --dry-run exits 0"; else fail "fleet --dry-run exits 0 (rc=$RC)"; fi
+  if [ ! -s "$FT/calls.log" ]; then pass "fleet --dry-run runs no ssh/scp/tailscale"; else fail "fleet --dry-run runs no ssh/scp/tailscale: $(head -2 "$FT/calls.log")"; fi
+  if echo "$OUT" | grep -q '\*\*\*' && ! echo "$OUT" | grep -q "$FSECRET"; then pass "fleet --dry-run masks token as ***"; else fail "fleet --dry-run masks token as ***"; fi
+  if echo "$OUT" | grep -q 'stb-01' && echo "$OUT" | grep -q 'Rumah-A' && ! echo "$OUT" | grep -q 'komentar'; then pass "fleet --dry-run lists hosts, ignores comments"; else fail "fleet --dry-run lists hosts, ignores comments"; fi
+  OUT=$(PATH="$FT/bin:$PATH" bash $F --hosts "$FT/hosts" --jobs 2 --timeout 20 "${FARGS[@]}" 2>&1); RC=$?
+  if [ $RC -ne 0 ] && echo "$OUT" | grep -q 'GAGAL'; then pass "fleet: failing hosts -> GAGAL summary + non-zero"; else fail "fleet: failing hosts -> GAGAL summary + non-zero (rc=$RC)"; fi
+  if [ -s "$FT/calls.log" ]; then pass "fleet: real run uses ssh/scp stubs"; else fail "fleet: real run uses ssh/scp stubs"; fi
+  if ! echo "$OUT" | grep -q "$FSECRET" && ! grep -q "$FSECRET" "$FT/calls.log"; then pass "fleet: token never on output or ssh/scp command line"; else fail "fleet: token never on output or ssh/scp command line"; fi
+  : > "$FT/calls.log"
+  OUT=$(PATH="$FT/bin:$PATH" bash $F --dry-run --hosts "$FT/hosts-bad" "${FARGS[@]}" 2>&1); RC=$?
+  if [ $RC -ne 0 ] && [ ! -s "$FT/calls.log" ]; then pass "fleet: invalid hostname rejected"; else fail "fleet: invalid hostname rejected"; fi
+  OUT=$(bash $F --dry-run --hosts "$FT/hosts" "${FARGS[@]}" --jobs 11 2>&1); RC=$?
+  if [ $RC -ne 0 ]; then pass "fleet: --jobs 11 rejected"; else fail "fleet: --jobs 11 rejected"; fi
+  chmod 644 "$FT/tok"
+  OUT=$(bash $F --dry-run --hosts "$FT/hosts" "${FARGS[@]}" 2>&1); RC=$?
+  if [ $RC -ne 0 ] && echo "$OUT" | grep -qi 'readable'; then pass "fleet: rejects world-readable token file"; else fail "fleet: rejects world-readable token file"; fi
+else
+  skip "fleet behaviour tests (filesystem does not honour chmod, or stubs not executable)"
+fi
+rm -rf "$FT"
+# guide
+check "guide: heading Nginx" has $G '^#+ .*Nginx'
+check "guide: heading Apache" has $G '^#+ .*Apache'
+check "guide: heading Docker" has $G '^#+ .*Docker'
+check "guide: heading STB" has $G '^#+ .*STB'
+check "guide: heading Cloudflare" has $G '^#+ .*Cloudflare'
+check "guide: heading Pemecahan masalah" has $G '^#+ .*(Pemecahan masalah|Troubleshooting)'
+check "guide: heading Glosarium" has $G '^#+ .*Glosarium'
+check "guide: heading daftar nilai" has $G '^#+ .*[Dd]aftar nilai'
+for k in 'docker compose up -d' 'install-fleet.sh' 'proxy_wstunnel' 'a2enmod' 'gen-auth' 'earnapp showid' 'GOOS=linux GOARCH=arm64 go build' 'systemctl enable --now earnapp-mgmt' 'Jika gagal' 'hasil yang benar'; do
+  check "guide mentions: $k" grep -qiF -- "$k" $G
+done
+check "guide: no HOST=0.0.0.0" bash -c "! grep -q 'HOST=0\.0\.0\.0' $G docs/PANDUAN-STB.md"
+check "guide: no ufw allow 80/443 without from" bash -c "! grep -E 'ufw allow' $G | grep -E '(^|[^0-9])(80|443)([^0-9]|\$)' | grep -v ' from '"
+check "guide: ufw allow ports 3000/6080 only on tailscale0" bash -c "! grep -E 'ufw allow' $G | grep -E '(3000|6080)' | grep -v 'in on tailscale0'"
+check "guide: HOST=<TAILSCALE_IP>" has $G 'HOST=<TAILSCALE_IP>'
+check "guide: CDP only 127.0.0.1:9222" has $G '127\.0\.0\.1:9222'
+check "guide: noVNC port 6080" has $G ':6080'
+check "guide: /etc/earnapp-agent/state" has $G '/etc/earnapp-agent/state'
+# every env var in the guide's server-env block exists in config.ts
+ENVV=$(sed -n '/<!-- env-server:start -->/,/<!-- env-server:end -->/p' $G 2>/dev/null | grep -Eo '^#?[[:space:]]*[A-Z][A-Z0-9_]+=' | tr -d '# =' | sort -u)
+if [ -z "$ENVV" ]; then fail "guide: env-server block has variables"; else
+  BADV=""; for v in $ENVV; do grep -q "env\.$v\b" server/src/config.ts || BADV="$BADV $v"; done
+  if [ -z "$BADV" ]; then pass "guide: all server env vars exist in config.ts ($(echo $ENVV | wc -w))"; else fail "guide: env vars missing from config.ts:$BADV"; fi
+fi
+# preset table <-> PRESETS (both directions)
+PT=server/src/commands/presets.ts
+GP=$(sed -n '/<!-- presets:start -->/,/<!-- presets:end -->/p' $G 2>/dev/null | grep -Eo '^\|[[:space:]]*`[a-z_]+`' | tr -d '|` ')
+if [ -z "$GP" ]; then fail "guide: preset table has rows"; else
+  BADP=""; for p in $GP; do grep -q "name: '$p'" $PT || BADP="$BADP $p"; done
+  if [ -z "$BADP" ]; then pass "guide: every preset in table exists in PRESETS ($(echo $GP | wc -w))"; else fail "guide: unknown presets:$BADP"; fi
+  MISS=""; for p in $(grep -Eo "name: '[a-z_]+'" $PT | sed "s/name: '//; s/'//"); do echo "$GP" | grep -qx "$p" || MISS="$MISS $p"; done
+  if [ -z "$MISS" ]; then pass "guide: table lists every PRESETS entry"; else fail "guide: presets missing from table:$MISS"; fi
+fi
+if grep -Eq 'scrypt[$][0-9]+[$][0-9]+[$][0-9]+[$][0-9a-f]{16,}' $G 2>/dev/null; then fail "guide: contains a real-looking scrypt hash"; else pass "guide: no real-looking scrypt hash"; fi
+check "deploy/README points to guide" has deploy/README.md 'docs/PANDUAN-DEPLOYMENT\.md'
 echo
 if [ "$FAILS" -gt 0 ]; then echo "RESULT: $FAILS FAIL"; exit 1; fi
 echo "RESULT: all checks passed"

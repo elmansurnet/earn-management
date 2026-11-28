@@ -1,5 +1,7 @@
 # Deploy EarnApp Management (VPS 4 GB, aaPanel, Cloudflare, Tailscale)
 
+> **Panduan utama untuk pemula: [`docs/PANDUAN-DEPLOYMENT.md`](../docs/PANDUAN-DEPLOYMENT.md)** (langkah demi langkah: aaPanel + Nginx/Apache, Docker, instalasi STB massal). Berkas ini adalah referensi teknis ringkas dan isinya sejalan dengan panduan itu. Reverse proxy Apache: `deploy/apache-aapanel.conf`. Instalasi banyak STB sekaligus: `agent/install-fleet.sh` (ringkasan teknisi: `docs/PANDUAN-STB.md`).
+
 Arsitektur: server Node jalan di host sebagai service systemd; hanya Chrome (sesi login EarnApp/Google) yang jalan di Docker. aaPanel nginx mem-proxy domain publik (di belakang Cloudflare Access) ke server di `<TAILSCALE_IP>:3000`. STB (agent) terhubung lewat Tailscale, bukan lewat Cloudflare.
 
 ## 1. Swap 2 GB
@@ -128,7 +130,7 @@ echo "<ENROLL_TOKEN>" > token.txt && chmod 600 token.txt     # --token terlihat 
 sudo bash install.sh --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --station stb-N
 shred -u token.txt   # setelah selesai
 ```
-`--station` hanya `A-Za-z0-9._-` (1-64 karakter). Skrip menulis `/etc/earnapp-agent.env` (mode 600), memasang biner ke `/usr/local/bin/earnapp-agent`, dan `systemctl enable --now earnapp-agent`. Cek: `systemctl status earnapp-agent`; STB muncul di dashboard.
+Untuk BANYAK STB sekaligus pakai `agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --dry-run` (hilangkan `--dry-run` untuk memasang). `--station` hanya `A-Za-z0-9._-` (1-64 karakter). Skrip menulis `/etc/earnapp-agent.env` (mode 600), memasang biner ke `/usr/local/bin/earnapp-agent`, dan `systemctl enable --now earnapp-agent`. Cek: `systemctl status earnapp-agent`; STB muncul di dashboard.
 
 ## 9. Firewall (ufw)
 ```bash
