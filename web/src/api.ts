@@ -52,7 +52,7 @@ export const getOverview = () => api<Overview>('GET', '/api/overview');
 export async function getPresets(): Promise<{ labels: Record<string, string>; presets: PresetInfo[] }> {
   const r = await api<{ labels: Record<string, string>; presets?: PresetInfo[] }>('GET', '/api/presets');
   const presets = r.presets ?? Object.entries(r.labels).map(([name, label]): PresetInfo => ({
-    name, label, category: 'Sistem', danger: name === 'reboot' ? 'high' : 'none', description: label,
+    name, label, category: 'Sistem', danger: name === 'reboot' ? 'high' : 'none', description: label, timeoutS: 60,
   }));
   return { labels: r.labels, presets };
 }

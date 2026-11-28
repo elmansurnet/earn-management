@@ -66,7 +66,8 @@ const MAX_TARGETS = 1000;
 /**
  * Per-command timeout cap. Cloudflare drops a proxied response that is idle for 100 s; the
  * heartbeat lines below keep long commands alive, and 10 minutes bounds how long a bulk run may
- * hold an HTTP request (results are persisted regardless; see GET /api/commands/:id).
+ * hold an HTTP request (results are persisted regardless; see GET /api/commands/:id). The request
+ * timeoutS applies to shell scripts only: presets always run with their own PRESETS timeoutS.
  */
 export const MAX_TIMEOUT_S = 600;
 export const HEARTBEAT_MS = 15_000;

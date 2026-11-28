@@ -22,7 +22,7 @@ describe('Sparkline', () => {
 });
 
 const P = (name: string, label: string, category: PresetInfo['category'], danger: PresetInfo['danger'] = 'none', description = `desc ${name}`): PresetInfo =>
-  ({ name, label, category, danger, description });
+  ({ name, label, category, danger, description, timeoutS: 60 });
 
 describe('PresetPicker', () => {
   const list = [

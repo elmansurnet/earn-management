@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { WebSocket } from 'ws';
@@ -414,5 +414,70 @@ describe('link mode ingest (task 19)', () => {
     ws.send(JSON.stringify({ t: 'event', ts: Date.now(), kind: 'link_mode', detail: 'primary→backup_wifi' }));
     await wait(150);
     expect(db.prepare("SELECT COUNT(*) c FROM events WHERE kind='link_mode'").get()).toEqual({ c: 0 });
+  });
+});
+
+describe('fix wave S2: agent pty_close', () => {
+  it('is emitted on the bus with the reporting station id', async () => {
+    const token = await enroll('u-1');
+    const got: [number, unknown][] = [];
+    bus.on('pty_close', (id, m) => got.push([id, m]));
+    const ws = await connect();
+    ws.send(hello(token, 'u-1'));
+    await wait(50);
+    ws.send(JSON.stringify({ t: 'pty_close', sid: 's-1' }));
+    await wait(100);
+    const id = (db.prepare("SELECT id FROM stations WHERE name='stb-01'").get() as any).id;
+    expect(got).toEqual([[id, { t: 'pty_close', sid: 's-1' }]]);
+  });
+});
+
+describe('fix wave S3: the per-station token hash is committed only after the enrolled frame was sent', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  /** Makes the server's `enrolled` send fail (the client's own sends pass through). */
+  function failEnrolledSend() {
+    vi.spyOn(console, 'warn').mockImplementation(() => {}); // the expected "not committed" log line
+    const orig = WebSocket.prototype.send;
+    return vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (this: WebSocket, data: any, ...rest: any[]) {
+      const cb = rest.find((x) => typeof x === 'function') as ((e?: Error) => void) | undefined;
+      if (typeof data === 'string' && data.includes('"enrolled"')) { cb?.(new Error('send failed')); return; }
+      return (orig as any).call(this, data, ...rest);
+    });
+  }
+
+  it('a new station: send fails -> no station row, socket closed, station can enroll later', async () => {
+    const spy = failEnrolledSend();
+    const ws = await connect();
+    const c = closed(ws);
+    ws.send(hello('good', 'u-1'));
+    await c;
+    spy.mockRestore();
+    expect((db.prepare('SELECT COUNT(*) n FROM stations').get() as any).n).toBe(0);
+    const token = await enroll('u-1');
+    expect((db.prepare('SELECT token_hash h FROM stations').get() as any).h).toBe(sha(token));
+  });
+
+  it('a re-enroll: send fails -> token_hash stays cleared (still enrollable)', async () => {
+    await enroll('u-1');
+    db.prepare("UPDATE stations SET token_hash='' WHERE name='stb-01'").run();
+    const spy = failEnrolledSend();
+    const ws = await connect();
+    const c = closed(ws);
+    ws.send(hello('good', 'u-1'));
+    await c;
+    spy.mockRestore();
+    expect((db.prepare('SELECT token_hash h FROM stations').get() as any).h).toBe('');
+    const token = await enroll('u-1');
+    expect((db.prepare('SELECT token_hash h FROM stations').get() as any).h).toBe(sha(token));
+  });
+
+  it('messages sent right after hello are processed once the enrollment is committed', async () => {
+    const ws = await connect();
+    const m = nextMsg(ws);
+    ws.send(hello('good', 'u-1'));
+    ws.send(JSON.stringify({ t: 'event', ts: Date.now(), kind: 'earnapp_stop', detail: '' }));
+    await m;
+    await wait(100);
+    expect((db.prepare('SELECT COUNT(*) n FROM events').get() as any).n).toBe(1);
   });
 });

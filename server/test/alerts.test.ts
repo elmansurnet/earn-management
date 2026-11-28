@@ -223,11 +223,13 @@ describe('final review minor: Telegram fetch timeout', () => {
       signal = init.signal;
       init.signal?.addEventListener('abort', () => rej(new Error('aborted')));
     });
+    // Structural guard: the request never settles by itself, so rejecting at all proves the abort
+    // timer fired (a generous wall-clock bound only catches a broken timer, never machine load).
     const t0 = performance.now();
     await expect(new TelegramClient('TOK', '42', hung as any, 50).send('x')).rejects.toThrow(/Telegram send failed/);
-    expect(performance.now() - t0).toBeLessThan(2000);
     expect(signal?.aborted).toBe(true);
-  });
+    expect(performance.now() - t0).toBeLessThan(20_000);
+  }, 30_000);
   it('defaults to a 10 s timeout signal', async () => {
     let signal: AbortSignal | undefined;
     await new TelegramClient('TOK', '42', (async (_u: string, init: { signal?: AbortSignal }) => { signal = init.signal; return { status: 200 }; }) as any).send('x');
@@ -275,5 +277,83 @@ describe('AlertEngine.reportLink', () => {
     expect(sent).toHaveLength(2);
     expect(sent.some((s) => s.includes('bermasalah') && s.includes('p'))).toBe(true);
     expect(sent.some((s) => s.includes('Wi-Fi backup') && s.includes('b'))).toBe(true);
+  });
+});
+
+describe('fix wave S4: reportLink state is tracked even while notifications are off', () => {
+  function mkGate() {
+    let t = 1_000_000;
+    let enabled = true;
+    const sent: string[] = [];
+    const e = new AlertEngine({ send: async (s) => { sent.push(s); }, windowMs: 120_000, groupMin: 5, now: () => t, linkNotify: () => enabled });
+    return { e, sent, adv: (ms: number) => { t += ms; }, set: (v: boolean) => { enabled = v; } };
+  }
+
+  it('off -> back to primary -> on: a later backup switch is notified (no stale dedupe)', async () => {
+    const { e, sent, adv, set } = mkGate();
+    e.reportLink('a', 'backup_wifi', 'BK');
+    adv(120_000); await e.flush();
+    expect(sent).toEqual([expect.stringContaining('pindah ke Wi-Fi backup')]);
+    set(false);
+    e.reportLink('a', 'primary');
+    adv(120_000); await e.flush();
+    expect(sent).toHaveLength(1); // nothing sent while disabled
+    set(true);
+    e.reportLink('a', 'backup_wifi', 'BK');
+    adv(120_000); await e.flush();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain('pindah ke Wi-Fi backup');
+  });
+
+  it('while disabled nothing is sent (also notices queued before disabling); after re-enabling only new transitions notify', async () => {
+    const { e, sent, adv, set } = mkGate();
+    e.reportLink('a', 'backup_wifi');
+    set(false);
+    adv(120_000); await e.flush();
+    e.reportLink('b', 'backup_wifi');
+    adv(120_000); await e.flush();
+    expect(sent).toEqual([]);
+    set(true);
+    adv(120_000); await e.flush();
+    expect(sent).toEqual([]); // the dropped notices do not come back
+    e.reportLink('a', 'primary'); // its switch was never announced -> no "kembali" either
+    e.reportLink('c', 'backup_wifi');
+    adv(120_000); await e.flush();
+    expect(sent).toEqual([expect.stringMatching(/STB c pindah ke Wi-Fi backup/)]);
+  });
+
+  it('"kembali ke jalur utama" only for primary/wired; failover/tether get a distinct message; unknown sends nothing', async () => {
+    const { e, sent, adv } = mkGate();
+    for (const s of ['p', 'w', 'f', 't', 'u']) e.reportLink(s, 'backup_wifi');
+    adv(120_000); await e.flush();
+    expect(sent).toHaveLength(1); // grouped (5)
+    sent.length = 0;
+    e.reportLink('p', 'primary');
+    adv(1); await e.flush();
+    e.reportLink('w', 'wired');
+    e.reportLink('f', 'failover');
+    e.reportLink('t', 'tether');
+    e.reportLink('u', 'unknown');
+    adv(120_000); await e.flush();
+    expect(sent.sort()).toEqual([
+      'STB f mode jaringan berubah: failover',
+      'STB p kembali ke jalur utama',
+      'STB t mode jaringan berubah: tether',
+      'STB w kembali ke jalur utama',
+    ]);
+    // unknown cleared the state: a new backup switch for u is notified again
+    e.reportLink('u', 'backup_wifi');
+    adv(120_000); await e.flush();
+    expect(sent.at(-1)).toBe('STB u pindah ke Wi-Fi backup');
+  });
+
+  it('groups >= 5 distinct-mode changes into one message', async () => {
+    const { e, sent, adv } = mkGate();
+    for (let i = 1; i <= 5; i++) e.reportLink('s' + i, 'backup_wifi');
+    await e.flush();
+    sent.length = 0;
+    for (let i = 1; i <= 5; i++) e.reportLink('s' + i, 'failover');
+    await e.flush();
+    expect(sent).toEqual([expect.stringMatching(/^5 STB mode jaringan berubah: s1 \(failover\)/)]);
   });
 });

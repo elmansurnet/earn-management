@@ -416,6 +416,8 @@ describe('StationDetail', () => {
     outages: [{ from: 0, to: 3_600_000, cause: 'dns_fail', kind: 'disconnected', evidence: [{ ts: 1, kind: 'ping_fail' }] }],
     events: [{ ts: 5, kind: 'agent_start', detail: '<b>x</b>' }],
     linkHistory: [],
+    primarySsid: null,
+    backupSsid: null,
   });
   const mount = () => act(async () => { render(<StationDetailPage name="STB-1" />); });
   beforeEach(() => { h.getStation.mockResolvedValue(detail()); });
@@ -489,6 +491,21 @@ describe('StationDetail', () => {
     expect(within(sec).getByTestId('linkhist-0')).toHaveTextContent('berlangsung');
     expect(within(sec).getByTestId('linkhist-1')).toHaveTextContent('WIFI.ID');
     expect(within(sec).getByTestId('linkhist-1')).toHaveTextContent('1j 0m');
+  });
+
+  it('fix wave S6: Jaringan shows the primary and backup SSID, "-" when unknown', async () => {
+    h.getStation.mockResolvedValue({ ...detail(), primarySsid: 'WIFI.ID', backupSsid: 'BACKUP-<i>NET</i>' });
+    await mount();
+    expect(screen.getByTestId('ssid-primary')).toHaveTextContent('SSID utama');
+    expect(screen.getByTestId('ssid-primary')).toHaveTextContent('WIFI.ID');
+    expect(screen.getByTestId('ssid-backup')).toHaveTextContent('SSID backup');
+    expect(screen.getByTestId('ssid-backup')).toHaveTextContent('BACKUP-<i>NET</i>');
+  });
+
+  it('fix wave S6: null primary/backup SSID render as "-"', async () => {
+    await mount();
+    expect(screen.getByTestId('ssid-primary').textContent).toBe('SSID utama-');
+    expect(screen.getByTestId('ssid-backup').textContent).toBe('SSID backup-');
   });
 
   it('Perbaiki sekarang on a healthy STB needs a second click (it may reboot after 5 min)', async () => {

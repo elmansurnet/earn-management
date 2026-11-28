@@ -88,6 +88,9 @@ export interface StationDetail {
   /** Agent events of the last 24 h, newest first. */
   events: { ts: number; kind: string; detail: string | null }[];
   linkHistory: { from: number; to: number | null; mode: LinkMode; ssid: string | null; reason: string | null }[];
+  /** Configured primary / backup SSID from the latest link report (station_link); null when unknown. */
+  primarySsid: string | null;
+  backupSsid: string | null;
 }
 
 export type SessionProviderKind = 'chrome-cdp' | 'manual-cookie';

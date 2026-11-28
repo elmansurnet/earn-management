@@ -89,10 +89,10 @@ export function scheduleDaily(hour: number, fn: () => unknown, now: () => number
  * auto_repair / manual_repair naming the station, preset and command id; result in the command
  * history); throws on failure.
  */
-export function makeRepairRun(deps: DispatchDeps, timeoutS = 60): (station: string, preset: Preset, mode?: RepairMode) => Promise<void> {
+export function makeRepairRun(deps: DispatchDeps): (station: string, preset: Preset, mode?: RepairMode) => Promise<void> {
   return async (station, preset, mode = 'auto') => {
     const auditAction = mode === 'manual' ? 'manual_repair' : 'auto_repair';
-    for await (const item of dispatch([station], { kind: 'preset', name: preset }, { timeoutS, auditAction }, deps)) {
+    for await (const item of dispatch([station], { kind: 'preset', name: preset }, { auditAction }, deps)) {
       const r = item.result;
       if ('error' in r) throw new Error(r.error);
       if (r.exit_code !== 0) throw new Error(`exit ${r.exit_code}: ${r.stderr.slice(0, 200)}`);

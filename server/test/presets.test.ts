@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { PRESETS, PRESET_LABELS, isPreset, presetDanger } from '../src/commands/presets.js';
 
 const NEW = [
@@ -40,5 +42,23 @@ describe('presets', () => {
       expect(PRESET_LABELS[p.name]).toBe(p.label);
     }
     expect(Object.keys(PRESET_LABELS).sort()).toEqual([...NEW].sort());
+  });
+});
+
+describe('fix wave S1: preset timeouts match the Go agent table (drift test)', () => {
+  it('every key in agent/internal/exec/presets.go has the same TimeoutS as the server PRESETS', () => {
+    const go = readFileSync(fileURLToPath(new URL('../../agent/internal/exec/presets.go', import.meta.url)), 'utf8');
+    const def = Number(/DefaultTimeoutS\s*=\s*(\d+)/.exec(go)?.[1]);
+    expect(def).toBe(60);
+    const table = go.slice(go.indexOf('var Presets = map[string]PresetDef{'));
+    const parsed = new Map<string, number>();
+    for (const m of table.matchAll(/^\s*"([a-z_]+)":\s*\{.*?TimeoutS:\s*(DefaultTimeoutS|\d+)/gm)) {
+      parsed.set(m[1]!, m[2] === 'DefaultTimeoutS' ? def : Number(m[2]));
+    }
+    expect(parsed.size).toBeGreaterThanOrEqual(20);
+    expect([...parsed.keys()].sort()).toEqual(PRESETS.map((p) => p.name).sort());
+    for (const p of PRESETS) expect(p.timeoutS, p.name).toBe(parsed.get(p.name));
+    expect(parsed.get('wifi_qc')).toBe(120);
+    expect(parsed.get('wifiid_renew_ip')).toBe(300);
   });
 });

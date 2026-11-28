@@ -99,6 +99,8 @@ export function StationDetail({ name }: { name: string }) {
         <div className="ip"><span className="mut">Mode</span><b style={{ width: 'auto' }}>{s.linkMode === 'primary' ? 'Utama' : (LINK_LABEL[s.linkMode] ?? (s.linkMode || '-'))}</b>
           {s.linkMode === 'unknown' && <span className="mut">data link belum ada atau lebih dari 5 menit</span>}</div>
         <div className="ip"><span className="mut">SSID aktif</span><b style={{ width: 'auto' }}>{s.linkSsid ?? '—'}</b></div>
+        <div className="ip" data-testid="ssid-primary"><span className="mut">SSID utama</span><span>{d.primarySsid ?? '-'}</span></div>
+        <div className="ip" data-testid="ssid-backup"><span className="mut">SSID backup</span><span>{d.backupSsid ?? '-'}</span></div>
         {s.linkSince !== null && <div className="ip"><span className="mut">Sejak</span><span>{fmtTime(s.linkSince)}</span></div>}
         {d.linkHistory[0]?.to === null && d.linkHistory[0].reason && <div className="ip"><span className="mut">Alasan</span><span>{d.linkHistory[0].reason}</span></div>}
         <h3>Riwayat pindah jalur</h3>

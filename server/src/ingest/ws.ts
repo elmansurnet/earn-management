@@ -100,8 +100,13 @@ export function attachIngest(
    * random per-station token, stores only its hash and returns it (`enrolled`).
    * Legacy rows whose hash is the enroll token hash (enrolled before per-station tokens) are
    * migrated the same way on their next hello.
+   * An enrollment is only a PLAN here: `commit` writes the new hash and must be called only once
+   * the `enrolled` frame was delivered to the socket (otherwise a lost frame would lock the
+   * station out). `commit` re-checks the row (a concurrent enrollment may have won) and returns
+   * the station id, or null when the row changed meanwhile.
    */
-  function authenticate(h: Hello): { id: number; issued?: string } | null {
+  type Auth = { id: number } | { issued: string; commit: () => number | null };
+  function authenticate(h: Hello): Auth | null {
     const hash = sha256(h.token);
     const row = getStation.get(h.station) as { id: number; token_hash: string } | undefined;
     const enroll = enrollHash();
@@ -113,17 +118,33 @@ export function attachIngest(
     if (!isEnroll) return null;
     if (row && row.token_hash !== REENROLL && !safeEqualHex(row.token_hash, enroll)) return null; // enrolled: own token only
     const issued = randomBytes(32).toString('base64url');
-    if (row) {
-      setToken.run(sha256(issued), row.id);
-      updUuid.run(h.earnapp_uuid, row.id);
-      return { id: row.id, issued };
-    }
-    return { id: Number(insStation.run(h.station, h.earnapp_uuid, sha256(issued)).lastInsertRowid), issued };
+    const seen = row?.token_hash;
+    const commit = db.transaction((): number | null => {
+      const now = getStation.get(h.station) as { id: number; token_hash: string } | undefined;
+      if (now?.token_hash !== seen) return null;
+      if (now) {
+        setToken.run(sha256(issued), now.id);
+        updUuid.run(h.earnapp_uuid, now.id);
+        return now.id;
+      }
+      return Number(insStation.run(h.station, h.earnapp_uuid, sha256(issued)).lastInsertRowid);
+    });
+    return { issued, commit: () => commit() };
   }
 
   function onConnection(ws: WebSocket): void {
     let stationId: number | null = null;
     let stationName: string | null = null;
+    /** Non-null while an enrollment waits for its enrolled frame to be sent: messages queue here. */
+    let enrolling: RawData[] | null = null;
+    const register = (id: number, station: string) => {
+      stationId = id;
+      stationName = station;
+      const old = connected.get(station);
+      connected.set(station, ws);
+      if (old && old !== ws) old.close(4000, 'replaced');
+      bus.emit('station_connected', id);
+    };
     const reject = () => ws.close(4401, 'unauthorized');
     const helloTimer = setTimeout(() => { if (stationId === null) reject(); }, helloTimeoutMs);
 
@@ -136,6 +157,7 @@ export function attachIngest(
     });
 
     function handle(data: RawData): void {
+      if (enrolling) { enrolling.push(data); return; } // replayed once the enrollment is committed
       let msg;
       try {
         msg = parseAgentMessage(data.toString());
@@ -149,14 +171,26 @@ export function attachIngest(
         if (!STATION_RE.test(msg.station)) return ws.close(4400, 'invalid station name');
         const auth = authenticate(msg);
         if (auth === null) return reject();
-        const id = auth.id;
-        stationId = id;
-        if (auth.issued) ws.send(JSON.stringify({ t: 'enrolled', token: auth.issued } satisfies Enrolled));
-        stationName = msg.station;
-        const old = connected.get(msg.station);
-        connected.set(msg.station, ws);
-        if (old && old !== ws) old.close(4000, 'replaced');
-        bus.emit('station_connected', id);
+        const station = msg.station;
+        if ('id' in auth) return register(auth.id, station);
+        // Commit the new token hash only after the frame was handed to the open socket.
+        const queued: RawData[] = [];
+        enrolling = queued;
+        ws.send(JSON.stringify({ t: 'enrolled', token: auth.issued } satisfies Enrolled), (err) => {
+          try {
+            const id = !err && ws.readyState === ws.OPEN ? auth.commit() : null;
+            if (id === null) {
+              log(`ingest: enrollment of ${station} not committed (${err ? 'enrolled frame not delivered' : 'socket closed or station changed'})`);
+              ws.terminate();
+              return;
+            }
+            enrolling = null;
+            register(id, station);
+            for (const d of queued) handle(d);
+          } catch {
+            ws.terminate();
+          }
+        });
         return;
       }
       switch (msg.t) {
@@ -190,7 +224,9 @@ export function attachIngest(
           bus.emit('agent_event', stationId, msg);
           break;
         case 'cmd_result': bus.emit('cmd_result', stationId, msg); break;
+        // Consumers (TerminalBridge) only act on frames of their own session AND station.
         case 'pty_data': bus.emit('pty_data', stationId, msg); break;
+        case 'pty_close': bus.emit('pty_close', stationId, msg); break;
         default: break;
       }
     }

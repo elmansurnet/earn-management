@@ -12,7 +12,7 @@ import { WarningStrip } from './WarningStrip';
 import { LinkBadge } from './LinkBadge';
 import type { AttentionItem, Kpis, LinkWarning, PresetInfo, StationRow, Status } from '../types';
 
-const P = (n: string, label: string, danger: PresetInfo['danger'] = 'none'): PresetInfo => ({ name: n, label, category: 'Sistem', danger, description: '' });
+const P = (n: string, label: string, danger: PresetInfo['danger'] = 'none'): PresetInfo => ({ name: n, label, category: 'Sistem', danger, description: '', timeoutS: 60 });
 const name = (i: number) => `STBMANS-${String(i).padStart(3, '0')}`;
 
 function station(i: number, status: Status = 'earning', extra: Partial<StationRow> = {}): StationRow {
@@ -389,11 +389,11 @@ describe('WarningStrip', () => {
 
 describe('SelectionBar preset menu', () => {
   const presets: PresetInfo[] = [
-    { name: 'restart_earnapp', label: 'Restart EarnApp', category: 'EarnApp', danger: 'caution', description: 'Memulai ulang layanan EarnApp.' },
-    { name: 'bk_diag', label: 'Diagnosa Wi-Fi backup', category: 'Wi-Fi backup', danger: 'none', description: 'Diagnosa.' },
-    { name: 'bk_switch', label: 'Pindah ke Wi-Fi backup (10 menit)', category: 'Wi-Fi backup', danger: 'high', description: 'Memindahkan STB ke Wi-Fi backup.' },
-    { name: 'status', label: 'Cek status', category: 'Sistem', danger: 'none', description: 'Uptime.' },
-    { name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'Menghidupkan ulang STB.' },
+    { name: 'restart_earnapp', label: 'Restart EarnApp', category: 'EarnApp', danger: 'caution', description: 'Memulai ulang layanan EarnApp.', timeoutS: 60 },
+    { name: 'bk_diag', label: 'Diagnosa Wi-Fi backup', category: 'Wi-Fi backup', danger: 'none', description: 'Diagnosa.', timeoutS: 60 },
+    { name: 'bk_switch', label: 'Pindah ke Wi-Fi backup (10 menit)', category: 'Wi-Fi backup', danger: 'high', description: 'Memindahkan STB ke Wi-Fi backup.', timeoutS: 60 },
+    { name: 'status', label: 'Cek status', category: 'Sistem', danger: 'none', description: 'Uptime.', timeoutS: 60 },
+    { name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'Menghidupkan ulang STB.', timeoutS: 60 },
   ];
   it('does not list the presets that have dedicated buttons', () => {
     render(<SelectionBar selected={['A']} presets={presets} onClear={() => {}} onAction={() => {}} />);

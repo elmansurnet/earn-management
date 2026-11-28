@@ -40,6 +40,25 @@ describe('TerminalBridge', () => {
     expect(got).toEqual(['hello']);
   });
 
+  it('fix wave S2: an agent pty_close from the owning station ends the session (onClose, listeners removed, no echo)', () => {
+    const bus = new Bus();
+    const send = vi.fn(() => true);
+    const t = new TerminalBridge(bus, send).open('STB-1', 1, 80, 24);
+    const ended = vi.fn();
+    t.onClose(ended);
+    bus.emit('pty_close', 2, { t: 'pty_close', sid: t.sid }); // another station
+    bus.emit('pty_close', 1, { t: 'pty_close', sid: 'other' }); // another session
+    expect(ended).not.toHaveBeenCalled();
+    bus.emit('pty_close', 1, { t: 'pty_close', sid: t.sid });
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(bus.listenerCount('pty_data')).toBe(0);
+    expect(bus.listenerCount('pty_close')).toBe(0);
+    send.mockClear();
+    t.write(Buffer.from('x'));
+    t.close();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('open throws when station is offline and leaves no listeners', () => {
     const bus = new Bus();
     const bridge = new TerminalBridge(bus, () => false);

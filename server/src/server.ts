@@ -57,7 +57,7 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
 
   const stationIdOf = db.prepare('SELECT id FROM stations WHERE name=?');
   const send = createSender(bus, sendToStation, (name) => (stationIdOf.get(name) as { id: number } | undefined)?.id);
-  const alerts = new AlertEngine({ send: telegram, windowMs: 2 * 60_000, groupMin: 5, now: Date.now });
+  const alerts = new AlertEngine({ send: telegram, windowMs: 2 * 60_000, groupMin: 5, now: Date.now, linkNotify: () => settings.notifyBackupWifi() });
   // AlertEngine.flush must never overlap (also dailySummary, which flushes internally).
   const alertQueue = serialize();
   const flush = () => alertQueue(() => alerts.flush()).catch((e) => log('alert flush failed', e));
@@ -80,10 +80,8 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
   });
   tracker = new StatusTracker({ db, settings, alerts, repair, live, state, audit, startedAt, log: (m) => log(m) });
   // Backup Wi-Fi is informational: notification only (setting-controlled), never an outage or a repair.
-  bus.on('link_mode', (_id, _from, to, ssid, station) => {
-    if (!settings.notifyBackupWifi()) return;
-    alerts.reportLink(station, to, ssid);
-  });
+  // Link state is always tracked; notify_backup_wifi only gates sending (inside AlertEngine).
+  bus.on('link_mode', (_id, _from, to, ssid, station) => { alerts.reportLink(station, to, ssid); });
   const evaluate = () => { tracker!.evaluate().catch((e) => log('status tracking failed', e)); };
   const pushOverview = () => {
     if (live.size() === 0) return;

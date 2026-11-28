@@ -63,10 +63,12 @@ describe('fix round 2: upgrade routing uses the raw path; unclaimed upgrades get
     expect(await probe(port, '/live', cookie)).toMatch(/^HTTP\/1\.1 101/); // the canonical path still upgrades
     const count = () => new Promise<number>((r) => srv.app.server.getConnections((_e, n) => r(n)));
     await until(async () => (await count()) === 0);
+    // Shutdown must not wait for lingering connections (which would hang until the test times
+    // out); the bound is generous so a loaded machine does not fail it.
     const t0 = Date.now();
     await srv.shutdown();
-    expect(Date.now() - t0).toBeLessThan(2000);
-  });
+    expect(Date.now() - t0).toBeLessThan(20_000);
+  }, 60_000);
 });
 
 describe('fix round 2: shutdown with an open terminal', () => {

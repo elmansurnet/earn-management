@@ -11,7 +11,7 @@ export type LinkMode = 'primary' | 'backup_wifi' | 'failover' | 'tether' | 'wire
 export type PresetDanger = 'none' | 'caution' | 'high';
 export type PresetCategory = 'EarnApp' | 'WiFi.id' | 'Wi-Fi backup' | 'Jaringan' | 'Sistem';
 /** COPY of server/src/commands/presets.ts PresetInfo (GET /api/presets -> {labels, presets}). */
-export interface PresetInfo { name: string; label: string; category: PresetCategory; danger: PresetDanger; description: string }
+export interface PresetInfo { name: string; label: string; category: PresetCategory; danger: PresetDanger; description: string; timeoutS: number }
 
 export interface Kpis {
   online: number;
@@ -95,6 +95,9 @@ export interface StationDetail {
   /** Agent events of the last 24 h, newest first. */
   events: { ts: number; kind: string; detail: string | null }[];
   linkHistory: { from: number; to: number | null; mode: LinkMode; ssid: string | null; reason: string | null }[];
+  /** Configured primary / backup SSID from the latest link report (station_link); null when unknown. */
+  primarySsid: string | null;
+  backupSsid: string | null;
 }
 
 export type SessionProviderKind = 'chrome-cdp' | 'manual-cookie';

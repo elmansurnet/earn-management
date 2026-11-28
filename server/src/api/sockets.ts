@@ -147,6 +147,11 @@ export function attachBrowserSockets(server: http.Server, d: SocketDeps): WebSoc
       ws.close(1011, 'station disconnected');
     };
     d.bus.on('station_disconnected', onGone);
+    // The agent ended the shell (exit or its own timeout): tell the browser and close normally.
+    term.onClose(() => {
+      if (ws.readyState === ws.OPEN) ws.send('sesi terminal selesai');
+      ws.close(1000, 'ended');
+    });
     ws.on('message', (data, isBinary) => { if (alive()) onInput(data, isBinary, term.write, term.resize); });
     ws.on('close', () => {
       d.bus.off('station_disconnected', onGone);

@@ -122,7 +122,40 @@ describe('dispatch', () => {
   it('sends cmd with kind, name/script and timeout_s', async () => {
     const send = vi.fn(async (_s: string, c: Cmd) => ok(c.id));
     await collect(dispatch(['a'], { kind: 'preset', name: 'reboot' }, { timeoutS: 12 }, mkDeps(send).deps));
-    expect(send.mock.calls[0][1]).toMatchObject({ t: 'cmd', kind: 'preset', name: 'reboot', timeout_s: 12 });
+    expect(send.mock.calls[0][1]).toMatchObject({ t: 'cmd', kind: 'preset', name: 'reboot', timeout_s: 60 });
+    await collect(dispatch(['a'], { kind: 'shell', script: 'uptime' }, { timeoutS: 12 }, mkDeps(send).deps));
+    expect(send.mock.calls[1][1]).toMatchObject({ t: 'cmd', kind: 'shell', script: 'uptime', timeout_s: 12 });
+  });
+});
+
+describe('fix wave S1: preset timeouts are the preset table values', () => {
+  it('wifi_qc is sent with timeout_s=120 (request value ignored) and waited for >= 120 s', async () => {
+    vi.useFakeTimers();
+    try {
+      const send = vi.fn((_s: string, _c: Cmd) => new Promise<CmdResult>(() => {}));
+      const results: unknown[] = [];
+      const run = dispatch(['a'], { kind: 'preset', name: 'wifi_qc' }, { timeoutS: 5 }, mkDeps(send).deps);
+      void (async () => { for await (const x of run) results.push(x.result); })();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send.mock.calls[0][1]).toMatchObject({ kind: 'preset', name: 'wifi_qc', timeout_s: 120 });
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(results).toEqual([]); // not given up at 32 s (old default) nor at the request's 5 s
+      await vi.advanceTimersByTimeAsync(60_000);
+      await run.done;
+      expect(results).toEqual([{ error: 'timeout' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('wifiid_renew_ip gets 300 s, update_agent 120 s; a shell request keeps its own value; default shell 30 s', async () => {
+    const send = vi.fn(async (_s: string, c: Cmd) => ok(c.id));
+    const { deps } = mkDeps(send);
+    await collect(dispatch(['a'], { kind: 'preset', name: 'wifiid_renew_ip' }, {}, deps));
+    await collect(dispatch(['a'], { kind: 'preset', name: 'update_agent' }, { timeoutS: 600 }, deps));
+    await collect(dispatch(['a'], { kind: 'shell', script: 'x' }, { timeoutS: 77 }, deps));
+    await collect(dispatch(['a'], { kind: 'shell', script: 'x' }, {}, deps));
+    expect(send.mock.calls.map((c) => c[1].timeout_s)).toEqual([300, 120, 77, 30]);
   });
 });
 

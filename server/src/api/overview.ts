@@ -179,5 +179,7 @@ export function buildStationDetail(db: Database, settings: SettingsService, stat
   const linkHistory = (db.prepare('SELECT from_ts f, to_ts t, mode, ssid, reason FROM link_history WHERE station_id=? ORDER BY from_ts DESC LIMIT 200').all(id) as
     { f: number; t: number | null; mode: LinkMode; ssid: string | null; reason: string | null }[])
     .map((r) => ({ from: r.f, to: r.t, mode: r.mode, ssid: r.ssid, reason: r.reason }));
-  return { station, samples, ipHistory, outages, events, linkHistory };
+  // Configuration, not live state: shown even when the link report is older than 5 minutes.
+  const ssids = db.prepare('SELECT primary_ssid p, backup_ssid b FROM station_link WHERE station_id=?').get(id) as { p: string | null; b: string | null } | undefined;
+  return { station, samples, ipHistory, outages, events, linkHistory, primarySsid: ssids?.p ?? null, backupSsid: ssids?.b ?? null };
 }

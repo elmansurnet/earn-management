@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Cmd, CmdResult } from '../protocol.js';
-import { isPreset } from './presets.js';
+import { isPreset, presetTimeoutS } from './presets.js';
 import type { Audit } from '../audit.js';
 import type { CommandStore } from './store.js';
 
@@ -18,6 +18,7 @@ export class ConfirmationError extends Error {
 
 export interface DispatchSpec { kind: 'preset' | 'shell'; name?: string; script?: string }
 export interface DispatchOpts {
+  /** `timeoutS`: shell scripts only; a preset always uses its own PRESETS timeoutS. */
   concurrency?: number; timeoutS?: number; confirm?: number;
   /** Extra wait beyond timeoutS before giving up on a silent agent (the agent enforces timeoutS itself). */
   graceMs?: number;
@@ -75,7 +76,9 @@ export function dispatch(
   deps.audit({ action, detail: { command_id: id, targets, count: targets.length, kind: spec.kind, command } });
   deps.store?.start({ id, targets, kind: spec.kind, body: command ?? null, source: action });
 
-  const timeoutS = opts.timeoutS ?? DEFAULT_TIMEOUT_S;
+  // A preset's own timeout is authoritative (the agent ignores timeout_s for presets); the
+  // request-supplied value applies to shell scripts only.
+  const timeoutS = spec.kind === 'preset' ? presetTimeoutS(spec.name)! : opts.timeoutS ?? DEFAULT_TIMEOUT_S;
   const concurrency = Math.max(1, opts.concurrency ?? DEFAULT_CONCURRENCY);
   const waitMs = timeoutS * 1000 + (opts.graceMs ?? DEFAULT_GRACE_MS);
 

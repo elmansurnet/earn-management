@@ -186,7 +186,7 @@ describe('final review: heartbeat, repair confirm, history, re-enroll', () => {
 
 describe('getPresets', () => {
   it('returns labels and the categorized presets', async () => {
-    const presets = [{ name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'x' }];
+    const presets = [{ name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'x', timeoutS: 60 }];
     fetchMock.mockImplementation(async () => json({ labels: { reboot: 'Reboot perangkat' }, presets }));
     expect(await getPresets()).toEqual({ labels: { reboot: 'Reboot perangkat' }, presets });
   });

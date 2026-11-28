@@ -30,10 +30,10 @@ vi.mock('../api', () => {
 import { Overview } from './Overview';
 
 const PRESETS = [
-  { name: 'restart_earnapp', label: 'Restart EarnApp', category: 'EarnApp', danger: 'caution', description: 'Memulai ulang layanan EarnApp.' },
-  { name: 'bk_switch', label: 'Pindah ke Wi-Fi backup (10 menit)', category: 'Wi-Fi backup', danger: 'high', description: 'Memindahkan STB ke Wi-Fi backup selama 10 menit.' },
-  { name: 'status', label: 'Cek status', category: 'Sistem', danger: 'none', description: 'Uptime.' },
-  { name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'Menghidupkan ulang STB.' },
+  { name: 'restart_earnapp', label: 'Restart EarnApp', category: 'EarnApp', danger: 'caution', description: 'Memulai ulang layanan EarnApp.', timeoutS: 60 },
+  { name: 'bk_switch', label: 'Pindah ke Wi-Fi backup (10 menit)', category: 'Wi-Fi backup', danger: 'high', description: 'Memindahkan STB ke Wi-Fi backup selama 10 menit.', timeoutS: 60 },
+  { name: 'status', label: 'Cek status', category: 'Sistem', danger: 'none', description: 'Uptime.', timeoutS: 60 },
+  { name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'Menghidupkan ulang STB.', timeoutS: 60 },
 ];
 const LABELS = Object.fromEntries(PRESETS.map((p) => [p.name, p.label]));
 
