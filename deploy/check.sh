@@ -305,7 +305,7 @@ check "guide: heading Cloudflare" has $G '^#+ .*Cloudflare'
 check "guide: heading Pemecahan masalah" has $G '^#+ .*(Pemecahan masalah|Troubleshooting)'
 check "guide: heading Glosarium" has $G '^#+ .*Glosarium'
 check "guide: heading daftar nilai" has $G '^#+ .*[Dd]aftar nilai'
-for k in 'docker compose up -d' 'install-fleet.sh' 'proxy_wstunnel' 'a2enmod' 'gen-auth' 'earnapp showid' 'GOOS=linux GOARCH=arm64 go build' 'systemctl enable --now earnapp-mgmt' 'Jika gagal' 'hasil yang benar'; do
+for k in 'docker compose up -d' 'install-fleet.sh' 'proxy_wstunnel' 'a2enmod' 'gen-auth' 'earnapp showid' 'bash agent/build.sh' 'systemctl enable --now earnapp-mgmt' 'Jika gagal' 'hasil yang benar'; do
   check "guide mentions: $k" grep -qiF -- "$k" $G
 done
 check "guide: no HOST=0.0.0.0" bash -c "! grep -q 'HOST=0\.0\.0\.0' $G docs/PANDUAN-STB.md"
@@ -391,7 +391,8 @@ check "guide: --reset-state" has $G '\-\-reset-state'
 check "guide: /etc/earnapp-agent/update.sh" has $G '/etc/earnapp-agent/update\.sh'
 check "guide: ip_forward for exit node" has $G 'net\.ipv4\.ip_forward'
 check "guide: tailscale set --advertise-exit-node" has $G 'tailscale set --advertise-exit-node'
-check "guide: build writes ../dist directly" has $G 'go build -o \.\./dist/earnapp-agent-linux-arm64 \./cmd/agent'
+check "guide: 11.3.1 uses agent/build.sh, not a raw go build" bash -c "! grep -Eq '^[^#>]*GOOS=linux GOARCH=arm64 go build' $G && grep -q 'agent/build.sh' $G"
+check "guide: 11.3.1 compares sha256 with RELEASE-CHECKSUMS.txt" bash -c "grep -q 'RELEASE-CHECKSUMS.txt' $G && grep -q 'uname -m' $G && grep -q 'armv7l' $G"
 check "guide: ufw enable y prompt" has $G 'ketik .y.'
 check "guide: no stale 'jalankan 4.1 dulu'" bash -c "! grep -q 'jalankan 4.1 dulu' $G"
 check "PANDUAN-STB: identity before tailscale up" bash -c "awk '/identity/ && !a {a=NR} /tailscale up --hostname/ && !b {b=NR} END {exit !(a && b && a<=b)}' docs/PANDUAN-STB.md"
@@ -403,6 +404,35 @@ for p in $GP; do
   grep -qF "name: '$p', label: '$LBL'" $PT 2>/dev/null && [ -n "$LBL" ] || BADL="$BADL $p"
 done
 if [ -z "$BADL" ]; then pass "guide: preset labels match PRESETS"; else fail "guide: preset label mismatch:$BADL"; fi
+
+# ---- final fix wave 2 ----
+# I1: install.sh restarts the agent so a reinstall/update/--reset-state takes effect without a reboot
+check "install.sh: systemctl restart earnapp-agent after enable --now" bash -c "awk '/^systemctl enable --now earnapp-agent/ {e=NR} /^systemctl restart earnapp-agent/ {r=NR} END {exit !(e && r && e<r)}' $I"
+check "install.sh: prints the running version (-version)" bash -c "grep -Eq 'version now running: .*BIN_DEST\"? -version' $I"
+OUT=$(bash $I --dry-run --server ws://100.64.0.1:3000/agent --token TOK --station stb-01 2>&1)
+if echo "$OUT" | grep -q 'systemctl restart earnapp-agent'; then pass "install.sh dry-run mentions the restart"; else fail "install.sh dry-run mentions the restart"; fi
+check "fleet --help: reinstall no longer says it needs a re-enroll" bash -c "! bash $F --help | grep -qi 'reinstall needs a re-enroll' && bash $F --help | grep -qi 'KEPT'"
+check "guide: agent restarted automatically + version printed (11.3 / 12.3)" bash -c "grep -q 'restart agen otomatis\|di-restart otomatis\|otomatis me-restart' $G && [ \$(grep -c 'version now running' $G) -ge 3 ]"
+check "PANDUAN-STB: reinstall restarts agent + prints version" bash -c "grep -q 'me-restart agen otomatis' docs/PANDUAN-STB.md && grep -q 'version now running' docs/PANDUAN-STB.md"
+check "e2e-checklist 14.5: restart + version string" bash -c "grep -E '^5\. .--reinstall' docs/superpowers/notes/e2e-checklist.md | grep -q 'version now running'"
+# I2: Chrome container survives a reboot (bind to the Tailscale IP before tailscaled has it)
+check "sysctl file sets net.ipv4.ip_nonlocal_bind = 1" has deploy/99-earnapp-nonlocal-bind.conf '^net\.ipv4\.ip_nonlocal_bind[[:space:]]*=[[:space:]]*1[[:space:]]*$'
+check "guide Docker chapter: ip_nonlocal_bind step + install to /etc/sysctl.d + sysctl --system" bash -c "sed -n '/^## 9\./,/^## 10\./p' $G | grep -q 'ip_nonlocal_bind' && sed -n '/^## 9\./,/^## 10\./p' $G | grep -q '99-earnapp-nonlocal-bind.conf /etc/sysctl.d/' && sed -n '/^## 9\./,/^## 10\./p' $G | grep -q 'sysctl --system'"
+check "guide Docker chapter: docker.service drop-in After/Wants tailscaled" bash -c "sed -n '/^## 9\./,/^## 10\./p' $G | grep -q 'After=tailscaled.service' && sed -n '/^## 9\./,/^## 10\./p' $G | grep -q 'Wants=tailscaled.service'"
+check "guide 12.1: post-reboot check mentions ip_nonlocal_bind" bash -c "sed -n '/^### 12\.1/,/^### 12\.2/p' $G | grep -i 'reboot' | grep -q 'ip_nonlocal_bind'"
+check "README: ip_nonlocal_bind required + Exited -> docker compose up -d" bash -c "grep -q '99-earnapp-nonlocal-bind.conf' deploy/README.md && grep -q 'ip_nonlocal_bind=1. WAJIB' deploy/README.md && grep -q 'Exited' deploy/README.md"
+# minors
+check "e2e-checklist: no http://chrome:9222 (CDP is 127.0.0.1:9222)" bash -c "! grep -rq 'chrome:9222' docs deploy/README.md"
+check "guide: root convention (sudo npm ci, sudo cp .env.example)" bash -c "grep -q 'sudo npm ci' $G && grep -q 'sudo cp .env.example .env && sudo chmod 600 .env' $G && ! grep -Eq '^\(cd (server|web) && npm ci' $G"
+# preset danger column of the guide matches PRESETS
+BADD=""
+for p in $GP; do
+  DG=$(grep -E "^\|[[:space:]]*\`$p\`" $G | head -1 | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/, "", $5); print $5}')
+  grep -E "name: '$p'," $PT | grep -qF "danger: '$DG'" && [ -n "$DG" ] || BADD="$BADD $p"
+done
+if [ -z "$BADD" ]; then pass "guide: preset danger levels match PRESETS"; else fail "guide: preset danger mismatch:$BADD"; fi
+check "PRESETS: wifiid_check_vouchers is caution" bash -c "grep \"name: 'wifiid_check_vouchers'\" $PT | grep -q \"danger: 'caution'\""
+check "PRESETS + agent: bk_switch timeout 150" bash -c "grep \"name: 'bk_switch'\" $PT | grep -q 'timeoutS: 150' && grep '\"bk_switch\"' agent/internal/exec/presets.go | grep -q 'TimeoutS: 150'"
 echo
 if [ "$FAILS" -gt 0 ]; then echo "RESULT: $FAILS FAIL"; exit 1; fi
 echo "RESULT: all checks passed"

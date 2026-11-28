@@ -30,8 +30,9 @@ Options:
   --tailscale        use `tailscale ssh` instead of ssh/scp. If your Tailscale ACL has an SSH rule with action
                      "check", every connection waits for a browser re-authentication and runs into --timeout;
                      for the STB tag use action "accept" (users: owner, dst: tag:stb) in the ACL.
-  --reinstall        also reinstall STBs where the agent is already active (default: skip them,
-                     because a reinstall needs a re-enroll from the dashboard)
+  --reinstall        also reinstall STBs where the agent is already active (default: skip them).
+                     The saved per-STB token is KEPT (no re-enroll needed) and install.sh restarts the
+                     agent so the new version runs right away (it prints the running version)
   --reset-state      pass --reset-state to install.sh: delete the STB's saved per-STB token so it must be
                      enrolled again (needs the owner's "Izinkan enroll ulang" in the dashboard first)
   --dry-run          print the plan (token masked) and run NO ssh/scp/tailscale

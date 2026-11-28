@@ -16,10 +16,11 @@ free -h
 ```bash
 sudo useradd --system --home /var/lib/earnapp-mgmt --create-home --shell /usr/sbin/nologin earnapp-mgmt
 sudo git clone <URL-REPO> /opt/earnapp-management && cd /opt/earnapp-management
-(cd server && npm ci && npm run build)
-(cd web && npm ci && npm run build)
+(cd server && sudo npm ci && sudo npm run build)
+(cd web && sudo npm ci && sudo npm run build)
 sudo chown -R root:root /opt/earnapp-management
 ```
+**Konvensi root:** `/opt/earnapp-management` milik root, jadi setiap perintah yang menulis ke folder itu (`git clone`/`git pull`, `npm ci`, `npm run build`, `agent/build.sh`, `deploy/.env`) dijalankan dengan `sudo` (atau langsung sebagai root). Jangan `chown` folder ke user lain.
 Butuh Node 20+ dan toolchain build untuk `better-sqlite3` (`build-essential python3`) bila tidak ada prebuilt.
 
 ## 3. File env server (`/etc/earnapp-mgmt.env`)
@@ -69,9 +70,21 @@ journalctl -u earnapp-mgmt -f
 curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up
 sudo tailscale set --operator=earnapp-mgmt   # break-glass menjalankan `tailscale ssh` sebagai user earnapp-mgmt; tanpa ini CLI menolak user non-root
 tailscale ip -4          # catat IP 100.x.y.z VPS
-cd /opt/earnapp-management/deploy && cp .env.example .env && nano .env   # isi TAILSCALE_IP dan NOVNC_PASSWORD (acak panjang)
-docker compose up -d
+# WAJIB sebelum compose: izinkan bind ke IP Tailscale yang belum terpasang (lihat penjelasan di bawah)
+sudo install -m 644 /opt/earnapp-management/deploy/99-earnapp-nonlocal-bind.conf /etc/sysctl.d/99-earnapp-nonlocal-bind.conf
+sudo sysctl --system && sysctl net.ipv4.ip_nonlocal_bind   # harus: net.ipv4.ip_nonlocal_bind = 1
+cd /opt/earnapp-management/deploy && sudo cp .env.example .env && sudo chmod 600 .env && sudo nano .env   # isi TAILSCALE_IP dan NOVNC_PASSWORD (acak panjang)
+sudo docker compose up -d
 ```
+- **Kenapa `net.ipv4.ip_nonlocal_bind=1` WAJIB:** noVNC dipublikasi di `${TAILSCALE_IP}:6080`. Saat VPS reboot, Docker sering start sebelum Tailscale memberi alamat `100.x`; Docker gagal dengan `cannot assign requested address`, dan `restart: unless-stopped` **tidak** mencoba lagi container yang gagal start. Hasilnya `earnapp-chrome` (dan CDP `127.0.0.1:9222`) tetap mati sampai dinyalakan manual. Dengan sysctl ini Docker boleh mengikat alamat yang belum ada; alamat itu aktif begitu Tailscale siap.
+- Pengaman tambahan (disarankan): Docker menunggu Tailscale saat boot:
+  ```bash
+  sudo mkdir -p /etc/systemd/system/docker.service.d
+  printf '[Unit]\nAfter=tailscaled.service\nWants=tailscaled.service\n' | sudo tee /etc/systemd/system/docker.service.d/10-after-tailscale.conf
+  sudo systemctl daemon-reload
+  ```
+  (Tidak cukup sendirian: Tailscale bisa aktif sebelum IP-nya terpasang.)
+- **Jika gagal:** setelah reboot `sudo docker compose ps` menunjukkan `earnapp-chrome` `Exited` = sysctl di atas belum terpasang. Pasang, lalu `cd /opt/earnapp-management/deploy && sudo docker compose up -d`.
 - noVNC Chrome: `http://<TAILSCALE_IP>:6080` (hanya tailnet; login basic auth `NOVNC_USER`/`NOVNC_PASSWORD` dari `deploy/.env`, isi dengan nilai acak panjang, mis. `openssl rand -base64 24`).
 - CDP hanya di `127.0.0.1:9222` host (tidak pernah dipublikasi ke luar). Di Settings isi `cdp_url` = `http://127.0.0.1:9222`, `session_provider` = `chrome-cdp`.
 - Chrome butuh internet keluar, jadi memakai bridge default (bukan jaringan `internal`); CDP aman karena di-publish hanya ke loopback host.
@@ -130,7 +143,7 @@ echo "<ENROLL_TOKEN>" > token.txt && chmod 600 token.txt     # --token terlihat 
 sudo bash install.sh --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --station stb-N
 shred -u token.txt   # setelah selesai
 ```
-Untuk BANYAK STB sekaligus pakai `agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --dry-run` (hilangkan `--dry-run` untuk memasang). `--station` hanya `A-Za-z0-9._-` (1-64 karakter). Skrip menulis `/etc/earnapp-agent.env` (mode 600), memasang biner ke `/usr/local/bin/earnapp-agent`, dan `systemctl enable --now earnapp-agent`. Cek: `systemctl status earnapp-agent`; STB muncul di dashboard.
+Untuk BANYAK STB sekaligus pakai `agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --dry-run` (hilangkan `--dry-run` untuk memasang). `--station` hanya `A-Za-z0-9._-` (1-64 karakter). Skrip menulis `/etc/earnapp-agent.env` (mode 600), memasang biner ke `/usr/local/bin/earnapp-agent`, lalu `systemctl enable --now earnapp-agent` dan `systemctl restart earnapp-agent` (reinstall/pembaruan langsung berlaku tanpa reboot) dan mencetak `earnapp-agent version now running: <versi>`. Cek: `systemctl status earnapp-agent`; STB muncul di dashboard.
 
 ## 9. Firewall (ufw)
 ```bash
@@ -172,10 +185,10 @@ sudo systemctl start earnapp-mgmt
 
 ## 11. Update
 ```bash
-cd /opt/earnapp-management && git pull
-(cd server && npm ci && npm run build) && (cd web && npm ci && npm run build)
+cd /opt/earnapp-management && sudo git pull
+(cd server && sudo npm ci && sudo npm run build) && (cd web && sudo npm ci && sudo npm run build)
 sudo systemctl restart earnapp-mgmt
-cd deploy && docker compose pull && docker compose up -d     # bila perlu update Chrome: ubah dulu CHROME_IMAGE_TAG di deploy/.env
+cd deploy && sudo docker compose pull && sudo docker compose up -d     # bila perlu update Chrome: ubah dulu CHROME_IMAGE_TAG di deploy/.env
 ```
 Jalankan `bash deploy/check.sh` setelah mengubah berkas deploy.
 
@@ -188,4 +201,5 @@ Jalankan `bash deploy/check.sh` setelah mengubah berkas deploy.
 - [ ] `/etc/earnapp-mgmt.env` dan `/etc/earnapp-agent.env` mode 600; tidak ada secret di repo.
 - [ ] `LOGIN_ALLOWLIST_CIDRS` (opsional) hanya bila IP rumah/kantor statis.
 - [ ] Backup SQLite terjadwal dan pernah diuji restore.
+- [ ] Setelah reboot VPS: `sudo docker compose ps` menunjukkan `earnapp-chrome` `Up` (butuh `net.ipv4.ip_nonlocal_bind=1`, bagian 5); bila `Exited`: `sudo docker compose up -d`.
 - [ ] Trade-off sadar: `tailscale set --operator=earnapp-mgmt` memberi user server hak mengendalikan tailscale (dibutuhkan break-glass); jaga akses user itu dan batasi dengan Tailscale ACL.

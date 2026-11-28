@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Reproducible release build of the STB agent (run from anywhere; needs Go on PATH).
-#   bash agent/build.sh [VERSION]      (default VERSION 0.2.0)
+#   bash agent/build.sh [VERSION]      (default VERSION 0.2.1)
 # Produces dist/earnapp-agent-linux-arm64 (default: HG680-P / S905X Armbian, `uname -m` = aarch64)
 # and dist/earnapp-agent-linux-armv7 (fallback for a 32-bit userland, `uname -m` = armv7l),
 # refuses a binary that contains fake/test code ("FAKE_"), and prints one sha256 line per binary.
 set -euo pipefail
 
-VERSION="${1:-0.2.0}"
+VERSION="${1:-0.2.1}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="$here/../dist"
 mkdir -p "$out"

@@ -1,19 +1,19 @@
 EarnApp Management agent release checksums
 ==========================================
 
-Version: 0.2.0
+Version: 0.2.1
 Built:   2026-11-28 with go1.27.4 (windows/amd64 host, cross-compiled; GOTOOLCHAIN=local, CGO_ENABLED=0, -buildvcs=false)
-Command: bash agent/build.sh 0.2.0
+Command: bash agent/build.sh 0.2.1
          = (in agent/) GOOS=linux GOARCH=arm64 go vet ./...
-           GOOS=linux GOARCH=arm64       go build -trimpath -ldflags "-s -w -X main.version=0.2.0" -o ../dist/earnapp-agent-linux-arm64 ./cmd/agent
-           GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w -X main.version=0.2.0" -o ../dist/earnapp-agent-linux-armv7 ./cmd/agent
+           GOOS=linux GOARCH=arm64       go build -trimpath -ldflags "-s -w -X main.version=0.2.1" -o ../dist/earnapp-agent-linux-arm64 ./cmd/agent
+           GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags "-s -w -X main.version=0.2.1" -o ../dist/earnapp-agent-linux-armv7 ./cmd/agent
 Checks:  no "FAKE_" in either binary (fake collector exists only with -tags fakecollect)
 
 sha256:
-9c839dade1bceb9f08ebb904a4567816320ff7cd7251181840f77ba2452a96d1  earnapp-agent-linux-arm64   (default: uname -m = aarch64)
-b0e2d2bef998b858f182cb3d6f53b8960d219d9504660df3cd3f6dd096d2eab2  earnapp-agent-linux-armv7   (fallback: uname -m = armv7l)
+1454b94f7c08aa10b7ab5e1592f06b99c56826c92dd36573a064c54e620beef2  earnapp-agent-linux-arm64   (default: uname -m = aarch64)
+9ff430311ded9f3bfcd3dd04012444a35a06509449a9c51578931eedee2ee4be  earnapp-agent-linux-armv7   (fallback: uname -m = armv7l)
 
 Binaries are not committed (dist/ is gitignored). Rebuilding the same commit with the same Go
 version and flags should give the same checksums (no VCS stamp: -buildvcs=false); verify on the STB with
   sha256sum earnapp-agent-linux-arm64
-and `earnapp-agent -version` (prints 0.2.0).
+and `earnapp-agent -version` (prints 0.2.1).

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { PRESETS, PRESET_LABELS, isPreset, presetDanger } from '../src/commands/presets.js';
+import { PRESETS, PRESET_LABELS, isPreset, presetDanger, presetTimeoutS } from '../src/commands/presets.js';
 
 const NEW = [
   'restart_earnapp', 'earnapp_status', 'earnapp_log',
@@ -20,6 +20,9 @@ describe('presets', () => {
   });
   it('danger levels', () => {
     expect(presetDanger('bk_switch')).toBe('high');
+    expect(presetDanger('wifiid_check_vouchers')).toBe('caution');
+    expect(presetTimeoutS('bk_switch')).toBe(150);
+    expect(presetTimeoutS('wifiid_login')).toBe(200);
     expect(presetDanger('reboot')).toBe('high');
     expect(presetDanger('restart_earnapp')).toBe('caution');
     expect(presetDanger('wifiid_renew_ip')).toBe('caution');

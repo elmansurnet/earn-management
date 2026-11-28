@@ -40,7 +40,7 @@ Tidak tercakup otomatis (wajib manual): agen Go nyata, cookie/Chrome EarnApp nya
 
 ## 4. Uji penyedia Chrome CDP
 1. Jalankan kontainer Chrome (compose), login Google/EarnApp lewat noVNC sekali.
-2. Pengaturan: penyedia `chrome-cdp`, `cdp_url` (mis. `http://chrome:9222`). Ganti dari manual ke CDP tanpa restart (hot swap).
+2. Pengaturan: penyedia `chrome-cdp`, `cdp_url` `http://127.0.0.1:9222` (CDP hanya dipublikasi ke loopback VPS). Ganti dari manual ke CDP tanpa restart (hot swap).
 3. Harapan: sesi `valid`, perangkat terambil; cookie tidak keluar dari browser.
 4. Logout di Chrome atau buka halaman login: sesi `expired` dan alert Telegram.
 5. Catatan: mode hemat RAM Chrome (spec 6.3) sengaja belum dibuat; evaluasi setelah uji cookie jangka panjang.
@@ -105,7 +105,7 @@ Di Windows sebagian uji `internal/exec` di-skip (PTY, process group, kepemilikan
 2. `bash agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --dry-run`: rencana per host tercetak, token tampil `***`, tidak ada yang disalin/dijalankan di STB.
 3. Cek arsitektur tiap STB (`uname -m`: `aarch64` -> biner arm64 bawaan; `armv7l` -> `--binary dist/earnapp-agent-linux-armv7`).
 4. Jalankan tanpa `--dry-run` ke 1 host dulu, lalu sisanya (`--jobs` kecil); tabel akhir semua OK, STB muncul di dashboard.
-5. `--reinstall` ke host yang sama: biner diperbarui, token per-STB dipertahankan (tidak ada enroll ulang di Audit).
+5. `--reinstall` ke host yang sama: biner diperbarui, token per-STB dipertahankan (tidak ada enroll ulang di Audit); agen di-restart otomatis oleh `install.sh` (tanpa reboot) dan log host mencetak `earnapp-agent version now running: 0.2.1` (`journalctl -u earnapp-agent` menunjukkan `earnapp-agent 0.2.1 starting`).
 
 ## 15. Penutup
 - Jalankan `npx vitest run --pool=forks` di `server/` (termasuk `test/e2e-go.test.ts`: agen Go sungguhan vs server, butuh Go), `go test ./...` di `agent/`, `npx vitest run` di `web/`: semua hijau. Di mesin dengan RAM kecil jalankan per berkas uji.

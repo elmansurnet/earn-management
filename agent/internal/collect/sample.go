@@ -50,10 +50,41 @@ func NewCollector(providers []string, get func(context.Context, string) (string,
 	return &Collector{FS: os.DirFS("/"), Run: ExecRunner, Get: get, Providers: providers, LocalIP: LocalIPv4, DriverOf: SysfsDriverOf}
 }
 
-// ExecRunner runs a command and returns its stdout.
+// RunTimeout bounds every host command of the sampler (systemctl, ip, iw, nmcli). The sampler is
+// one long-lived goroutine: without a bound, one hung nmcli/systemctl (e.g. during a
+// NetworkManager restart) would stop all samples while the socket stays up.
+const RunTimeout = 5 * time.Second
+
+// ExecRunner runs a command and returns its stdout; the process is killed after RunTimeout.
 func ExecRunner(ctx context.Context, name string, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, name, args...).Output()
-	return string(out), err
+	return NewExecRunner(RunTimeout)(ctx, name, args...)
+}
+
+// NewExecRunner returns a Runner that executes real commands, each bounded by timeout: on expiry
+// the process is killed and Wait gives up on its output pipes shortly after (a grandchild that
+// keeps stdout open cannot block us either).
+func NewExecRunner(timeout time.Duration) Runner {
+	return func(ctx context.Context, name string, args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.WaitDelay = time.Second
+		out, err := cmd.Output()
+		if ctx.Err() != nil && err != nil {
+			err = ctx.Err()
+		}
+		return string(out), err
+	}
+}
+
+// TimeoutRunner wraps run so that every call gets its own deadline of d (the wrapped Runner must
+// honour its context, as NewExecRunner's commands do).
+func TimeoutRunner(run Runner, d time.Duration) Runner {
+	return func(ctx context.Context, name string, args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
+		return run(ctx, name, args...)
+	}
 }
 
 func (c *Collector) read(name string) string {

@@ -4,7 +4,7 @@ Panduan ini untuk Anda yang **belum pernah** mengatur server, Nginx, Apache, ata
 
 Panduan ini adalah panduan utama. Berkas teknis ringkas `deploy/README.md` tetap ada sebagai referensi cepat dan isinya sejalan dengan panduan ini. Ringkasan satu halaman untuk teknisi yang hanya memasang STB ada di `docs/PANDUAN-STB.md`.
 
-> **Konvensi perintah:** semua perintah di panduan ini ditulis dengan `sudo`. Jika Anda login sebagai `root` (prompt `#`), `sudo` boleh dihilangkan; jika memakai user biasa, biarkan `sudo`. Perintah tanpa `sudo` (mis. `npm ci`, `cp .env.example .env`) dijalankan di folder yang sama dengan hak yang cukup: bila ragu, awali dengan `sudo` atau jalankan sebagai root.
+> **Konvensi perintah:** semua perintah di panduan ini ditulis dengan `sudo`. Jika Anda login sebagai `root` (prompt `#`), `sudo` boleh dihilangkan; jika memakai user biasa, biarkan `sudo`. **Folder kode `/opt/earnapp-management` milik root**, jadi semua perintah yang menulis ke sana (`git clone`/`git pull`, `npm ci`, `npm run build`, `agent/build.sh`, `cp .env.example .env`) **selalu** ditulis dengan `sudo` (lihat 4.2). Perintah yang hanya membaca (mis. `tailscale ip -4`, `sysctl ...`) boleh tanpa `sudo`.
 
 > Tanda `<...>` (mis. `<DOMAIN>`, `<TAILSCALE_IP>`) berarti: **ganti seluruh tanda itu** dengan nilai Anda sendiri, tanpa kurung sudut. Jangan pernah menempelkan rahasia asli ke chat, screenshot, atau repositori.
 
@@ -182,11 +182,14 @@ node -v
 Hasil yang benar: `v22.x.x`. (aaPanel: App Store -> Node.js version manager juga boleh, asal `node -v` di terminal >= 20.)
 
 **4.2 Unduh kode dan build.** Build = mengubah kode sumber menjadi program siap jalan.
+
+> **Aturan root di panduan ini:** folder `/opt/earnapp-management` **milik root** (supaya kode tidak bisa diubah user lain). Karena itu **setiap perintah yang menulis ke folder itu diawali `sudo`** (`git clone`/`git pull`, `npm ci`, `npm run build`, `agent/build.sh`, membuat/mengubah `deploy/.env`). Jika Anda login sebagai root, `sudo` boleh dihilangkan. Jangan `chown` folder ke user lain.
+
 ```bash
 sudo git clone <URL_REPO> /opt/earnapp-management
 cd /opt/earnapp-management
-(cd server && npm ci && npm run build)
-(cd web && npm ci && npm run build)
+(cd server && sudo npm ci && sudo npm run build)
+(cd web && sudo npm ci && sudo npm run build)
 ```
 Hasil yang benar: tidak ada `ERR!`, dan folder `server/dist` serta `web/dist` ada (`ls server/dist web/dist`).
 
@@ -453,7 +456,7 @@ Hasil yang benar: `Hello from Docker!` dan `Docker Compose version v2.x`.
 **9.2 Isi `deploy/.env`.** Berkas ini dibaca `docker compose`.
 ```bash
 cd /opt/earnapp-management/deploy
-cp .env.example .env && chmod 600 .env
+sudo cp .env.example .env && sudo chmod 600 .env
 sudo nano .env
 ```
 Isi:
@@ -466,6 +469,25 @@ SOCAT_IMAGE_TAG=<VERSI_SOCAT>
 ```
 - `NOVNC_PASSWORD` wajib; buat dengan `openssl rand -base64 24`. Compose menolak jalan bila kosong.
 - Versi image sengaja **dipin** (tanpa `:latest`). Cari tag versi terbaru di https://github.com/linuxserver/docker-chromium/pkgs/container/chromium (untuk Chrome) dan https://hub.docker.com/r/alpine/socat/tags (untuk socat). Perbarui dengan sengaja, bukan lewat `pull` sembarangan.
+
+**9.2b WAJIB: izinkan Docker memakai IP Tailscale sebelum Tailscale siap (`net.ipv4.ip_nonlocal_bind=1`).** Kenapa: noVNC dipasang di `<TAILSCALE_IP>:6080`. Saat VPS menyala ulang, Docker sering lebih cepat hidup daripada Tailscale, sehingga alamat `100.x` belum ada. Docker lalu gagal (`cannot assign requested address`) dan container `earnapp-chrome` **tidak dicoba lagi** (aturan `restart: unless-stopped` hanya menghidupkan ulang container yang mati saat berjalan, bukan yang gagal start). Akibatnya Chrome dan CDP (`127.0.0.1:9222`) mati sampai Anda menyalakannya sendiri. Pengaturan kernel ini mengizinkan program "memesan" alamat yang belum terpasang, jadi Docker bisa start dan alamatnya otomatis aktif begitu Tailscale siap.
+```bash
+cd /opt/earnapp-management
+sudo install -m 644 deploy/99-earnapp-nonlocal-bind.conf /etc/sysctl.d/99-earnapp-nonlocal-bind.conf
+sudo sysctl --system
+sysctl net.ipv4.ip_nonlocal_bind
+```
+Hasil yang benar: baris terakhir `net.ipv4.ip_nonlocal_bind = 1`.
+
+Pengaman tambahan (disarankan): minta Docker menunggu Tailscale saat boot.
+```bash
+sudo mkdir -p /etc/systemd/system/docker.service.d
+printf '[Unit]\nAfter=tailscaled.service\nWants=tailscaled.service\n' | sudo tee /etc/systemd/system/docker.service.d/10-after-tailscale.conf
+sudo systemctl daemon-reload
+```
+(Ini saja tidak cukup, karena Tailscale bisa "hidup" sebelum alamat `100.x` terpasang; karena itu sysctl di atas tetap wajib.)
+
+> **Jika gagal:** setelah VPS reboot, `sudo docker compose ps` menunjukkan `earnapp-chrome` berstatus `Exited` (atau tidak ada) = langkah 9.2b belum dijalankan. Jalankan 9.2b, lalu `cd /opt/earnapp-management/deploy && sudo docker compose up -d`.
 
 **9.3 Nyalakan.** Mengunduh image dan menjalankan dua container (Chrome dan jembatan CDP).
 ```bash
@@ -575,14 +597,13 @@ Hasil yang benar: kedua berkas ada dan status WiFi.id tercetak. Jika `install.sh
 
 ### Bagian 3. Memasang agen
 
-**11.3.1 Bangun biner arm64** (di PC Anda atau VPS yang punya Go; STB tidak butuh Go). Ini mengompilasi agen untuk prosesor arm64 STB.
+**11.3.1 Bangun biner rilis** (di PC Anda atau VPS yang punya Go dan bash; STB tidak butuh Go). Skrip build resmi mengompilasi agen untuk prosesor STB, mengisi nomor versi, dan mencetak checksum.
 ```bash
-cd /opt/earnapp-management/agent
-mkdir -p ../dist
-GOOS=linux GOARCH=arm64 go build -o ../dist/earnapp-agent-linux-arm64 ./cmd/agent
-ls -l ../dist/earnapp-agent-linux-arm64
+cd /opt/earnapp-management
+sudo env "PATH=$PATH" bash agent/build.sh   # di PC/folder milik Anda sendiri cukup: bash agent/build.sh
+ls -l dist/
 ```
-Hasil yang benar: berkas ada, ukuran beberapa MB. (`install-fleet.sh` default mencari `dist/earnapp-agent-linux-arm64` di akar repositori; perintah di atas dijalankan dari folder `agent/`.)
+Hasil yang benar: ada `dist/earnapp-agent-linux-arm64` (bawaan) dan `dist/earnapp-agent-linux-armv7` (cadangan), masing-masing beberapa MB, dan di akhir dua baris `sha256`. **Bandingkan** kedua angka sha256 itu dengan `docs/RELEASE-CHECKSUMS.txt` (harus sama persis; bila beda, Anda tidak membangun versi rilis yang sama, mis. versi Go lain atau kode berubah). Biner mana yang dipakai: jalankan `uname -m` di STB; `aarch64` = biner **arm64** (normal untuk HG680-P/S905X Armbian), `armv7l` = biner **armv7** (tambahkan `--binary ./earnapp-agent-linux-armv7` ke `install.sh`, atau `--binary dist/earnapp-agent-linux-armv7` ke `install-fleet.sh`). (`install-fleet.sh` default mencari `dist/earnapp-agent-linux-arm64` di akar repositori.) Jangan memakai `go build` mentah: hasilnya bernomor versi `dev`, tanpa armv7, dan checksum-nya tidak cocok dengan rilis.
 
 > **Jika gagal:** `go: command not found` = pasang Go (https://go.dev/dl/) di mesin build.
 
@@ -599,7 +620,7 @@ Hasil yang benar:
 ```bash
 systemctl status earnapp-agent --no-pager
 ```
-`active (running)`. STB muncul di dashboard dalam sekitar 1 menit.
+`active (running)`. STB muncul di dashboard dalam sekitar 1 menit. Di akhir, `install.sh` **otomatis me-restart agen** (`systemctl restart earnapp-agent`, jadi biner/pengaturan baru langsung dipakai tanpa reboot) dan mencetak `earnapp-agent version now running: <versi>`; versi itu harus sama dengan versi rilis (mis. `0.2.1`).
 
 > **Jika gagal:** `must run as root` = awali dengan `sudo`. `token file ... is group/world readable` = `chmod 600 token.txt`. `agent binary not found` = tambahkan `--binary`. Lihat log: `journalctl -u earnapp-agent -n 50 --no-pager`.
 
@@ -638,7 +659,7 @@ OK     stb-02                           Rumah-Budi           dilewati (agen suda
 GAGAL  100.101.102.110                  stb-03               tidak bisa tersambung (SSH/Tailscale)
 Ringkasan: 2 OK, 1 GAGAL dari 3 STB.
 ```
-Skrip keluar dengan kode non-nol bila ada yang GAGAL; jalankan ulang hanya untuk host yang gagal (buat `hosts.txt` baru berisi host itu). STB yang agennya sudah aktif dilewati. **Pembaruan rutin** (biner baru): bangun ulang biner (11.3.1) lalu jalankan dengan `--reinstall`; token per-STB di `/etc/earnapp-agent/state` **dipertahankan**, jadi TIDAK perlu enroll ulang. Hanya bila Anda sengaja ingin STB mendaftar ulang, pakai `--reset-state` (menghapus state; tekan dulu **Izinkan enroll ulang** per stasiun di halaman Detail STB).
+Skrip keluar dengan kode non-nol bila ada yang GAGAL; jalankan ulang hanya untuk host yang gagal (buat `hosts.txt` baru berisi host itu). STB yang agennya sudah aktif dilewati. **Pembaruan rutin** (biner baru): bangun ulang biner (11.3.1) lalu jalankan dengan `--reinstall`; token per-STB di `/etc/earnapp-agent/state` **dipertahankan**, jadi TIDAK perlu enroll ulang. Agen di tiap STB **di-restart otomatis** oleh `install.sh` sehingga versi baru langsung jalan (tanpa reboot), dan log tiap host mencetak `earnapp-agent version now running: <versi>`. Hanya bila Anda sengaja ingin STB mendaftar ulang, pakai `--reset-state` (menghapus state; tekan dulu **Izinkan enroll ulang** per stasiun di halaman Detail STB).
 
 Keamanan token: tidak pernah dicetak, tidak ada di baris perintah SSH/`ps`; dikirim lewat stdin SSH ke berkas sementara izin 600 di STB yang dihapus setelah selesai.
 
@@ -674,15 +695,15 @@ Preset = tombol perintah siap pakai di dashboard (Perintah/Detail STB). Server h
 | `earnapp_status` | Status EarnApp | EarnApp | none | `earnapp status` |
 | `earnapp_log` | Lihat log EarnApp | EarnApp | none | `journalctl -u earnapp -n 200 --no-pager` |
 | `wifiid_status` | Status WiFi.id | WiFi.id | none | `wifiid-stb --status` |
-| `wifiid_login` | Login WiFi.id | WiFi.id | none | `wifiid-stb --login` |
+| `wifiid_login` | Login WiFi.id | WiFi.id | none | `wifiid-stb --login` (batas 200 dtk) |
 | `wifiid_resume` | Lanjutkan auto-login | WiFi.id | none | `wifiid-stb --resume` |
 | `wifiid_renew_ip` | Ganti IP publik | WiFi.id | caution | `wifiid-stb --renew-ip 3` (1-4 menit; batas 300 dtk) |
 | `wifiid_service_restart` | Restart layanan WiFi.id | WiFi.id | caution | `systemctl restart "wifiid-stb@<profil-aktif>.service"` |
 | `wifiid_vouchers` | Daftar voucher | WiFi.id | none | `wifiid-stb --voucher-list` |
-| `wifiid_check_vouchers` | Cek voucher | WiFi.id | none | `wifiid-stb --check-vouchers` |
+| `wifiid_check_vouchers` | Cek voucher | WiFi.id | caution | `wifiid-stb --check-vouchers` (cek harian voucher; tidak mencetak apa pun bila sudah dicek hari ini; mode rotasi otomatis bisa mengaktifkan voucher berikutnya dan mengirim Telegram) |
 | `bk_diag` | Diagnosa Wi-Fi backup | Wi-Fi backup | none | `wifiid-stb --bk-diag` |
 | `bk_primary` | Kembali ke jalur utama | Wi-Fi backup | caution | `wifiid-stb --bk-primary` |
-| `bk_switch` | Pindah ke Wi-Fi backup (10 menit) | Wi-Fi backup | high | `wifiid-stb --bk-switch 10` (pindah ke backup 10 menit) |
+| `bk_switch` | Pindah ke Wi-Fi backup (10 menit) | Wi-Fi backup | high | `wifiid-stb --bk-switch 10` (pindah ke backup 10 menit; batas 150 dtk) |
 | `net_check` | Cek jaringan | Jaringan | none | `stb-net-setup check` |
 | `wifi_qc` | Uji kualitas Wi-Fi | Jaringan | none | `wifi-qc` (batas 120 dtk, hanya-baca, sekitar 1 menit) |
 | `tailscale_status` | Status Tailscale | Jaringan | none | `tailscale status --self=true --peers=false` |
@@ -726,6 +747,7 @@ Kisi STB memberi garis biru pada tile backup, ada KPI "Pakai backup", filter **W
 - [ ] Satu STB uji muncul, `earnapp showid` cocok, preset `status` dan `wifiid_status` berjalan.
 - [ ] IP klien di log/halaman benar (bukan IP Cloudflare/127.0.0.1) = `TRUST_PROXY_HOPS` tepat.
 - [ ] Backup SQLite sudah dicoba dan restore pernah diuji (12.4).
+- [ ] **Setelah reboot VPS** (`sudo reboot`, tunggu 2 menit): `sudo docker compose ps` (di `deploy/`) menunjukkan `earnapp-chrome` dan `earnapp-cdp-proxy` `Up`, dan `curl -s http://127.0.0.1:9222/json/version` menjawab. Bila `Exited`: pastikan `sysctl net.ipv4.ip_nonlocal_bind` = `1` (9.2b), lalu `sudo docker compose up -d`.
 - [ ] `/etc/earnapp-mgmt.env`, `deploy/.env`, dan `/etc/earnapp-agent.env` izin 600; tidak ada rahasia di repositori.
 
 Pemeriksaan otomatis berkas deploy: `bash deploy/check.sh`.
@@ -740,6 +762,7 @@ Pemeriksaan otomatis berkas deploy: `bash deploy/check.sh`.
 | Error 525/526 | sertifikat origin salah | pasang ulang Origin Certificate; mode SSL Full (strict) |
 | Server tidak mau start, `EADDRNOTAVAIL` | `HOST` bukan IP Tailscale VPS / Tailscale belum jalan | `tailscale ip -4`, perbaiki `HOST` |
 | Login selalu "salah" | jam HP tidak sinkron / TOTP salah | sinkronkan waktu; cek `TOTP_SECRET` |
+| Setelah reboot VPS `earnapp-chrome` `Exited`, lencana sesi tidak valid | Docker start sebelum Tailscale memberi IP 100.x (`cannot assign requested address`) | pasang `net.ipv4.ip_nonlocal_bind=1` (9.2b), lalu `sudo docker compose up -d` di `deploy/` |
 | `docker compose` menolak jalan | `.env` belum lengkap | isi `TAILSCALE_IP`, `NOVNC_PASSWORD`, dua tag image |
 | noVNC tidak terbuka | PC tidak di Tailscale / ufw tidak mengizinkan 6080 di `tailscale0` | aktifkan Tailscale, cek aturan 3.6 |
 | Google menolak login | IP datacenter dianggap mencurigakan | exit node rumah (9.4) |
@@ -756,10 +779,10 @@ Pemeriksaan otomatis berkas deploy: `bash deploy/check.sh`.
 ### 12.3 Pembaruan
 ```bash
 cd /opt/earnapp-management && sudo git pull
-(cd server && npm ci && npm run build) && (cd web && npm ci && npm run build)
+(cd server && sudo npm ci && sudo npm run build) && (cd web && sudo npm ci && sudo npm run build)
 sudo systemctl restart earnapp-mgmt
 ```
-Chrome: ubah tag di `deploy/.env` lalu `sudo docker compose pull && sudo docker compose up -d`. Agen di STB: bangun biner baru (11.3.1) dan jalankan `install-fleet.sh --reinstall` (token per-STB dipertahankan, **tanpa** enroll ulang). Preset `update_agent` hanya untuk mahir: ia **tidak mengunduh apa pun**; ia menjalankan `/etc/earnapp-agent/update.sh` bila berkas itu ada (milik root, mode maksimal 0755 tanpa hak tulis grup/lainnya, berkas biasa, di folder milik root), kalau tidak ia hanya mencetak petunjuk. Contoh `update.sh` yang aman (tidak mengunduh; hanya memasang biner yang SUDAH Anda kirim sendiri ke `/root/earnapp-agent-new`, lalu memulai ulang layanan sesaat kemudian):
+Chrome: ubah tag di `deploy/.env` lalu `sudo docker compose pull && sudo docker compose up -d`. Agen di STB: bangun biner baru (11.3.1) dan jalankan `install-fleet.sh --reinstall` (token per-STB dipertahankan, **tanpa** enroll ulang; `install.sh` me-restart agen otomatis dan mencetak versi yang kini berjalan, `earnapp-agent version now running: <versi>`). Preset `update_agent` hanya untuk mahir: ia **tidak mengunduh apa pun**; ia menjalankan `/etc/earnapp-agent/update.sh` bila berkas itu ada (milik root, mode maksimal 0755 tanpa hak tulis grup/lainnya, berkas biasa, di folder milik root), kalau tidak ia hanya mencetak petunjuk. Contoh `update.sh` yang aman (tidak mengunduh; hanya memasang biner yang SUDAH Anda kirim sendiri ke `/root/earnapp-agent-new`, lalu memulai ulang layanan sesaat kemudian):
 ```bash
 #!/bin/bash
 set -eu

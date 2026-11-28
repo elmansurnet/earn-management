@@ -7,3 +7,9 @@ data/
 dist/
 .tools/
 skrip-yang-sudah-terpasang/
+.env
+deploy/.env
+token.txt
+hosts.txt
+*.token
+agent/dist/

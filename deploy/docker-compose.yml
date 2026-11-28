@@ -10,6 +10,9 @@
 #    so only processes on the VPS (the server) can reach it.
 #    Settings page -> cdp_url = http://127.0.0.1:9222
 #  - noVNC/web UI (container 3000) is published only on the Tailscale IP, host port 6080 (3000 is the dashboard server), with basic auth (NOVNC_PASSWORD): TAILSCALE_IP=100.x.y.z in deploy/.env
+#  - REQUIRED on the host: net.ipv4.ip_nonlocal_bind=1 (deploy/99-earnapp-nonlocal-bind.conf -> /etc/sysctl.d/),
+#    otherwise after a reboot dockerd may start before tailscaled assigns the 100.x IP, the 6080 bind fails
+#    ("cannot assign requested address") and restart: unless-stopped does NOT retry a failed start.
 services:
   chrome:
     # Pinned (never :latest): set CHROME_IMAGE_TAG in deploy/.env to a tag/digest you have checked,

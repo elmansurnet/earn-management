@@ -391,7 +391,7 @@ describe('SelectionBar preset menu', () => {
   const presets: PresetInfo[] = [
     { name: 'restart_earnapp', label: 'Restart EarnApp', category: 'EarnApp', danger: 'caution', description: 'Memulai ulang layanan EarnApp.', timeoutS: 60 },
     { name: 'bk_diag', label: 'Diagnosa Wi-Fi backup', category: 'Wi-Fi backup', danger: 'none', description: 'Diagnosa.', timeoutS: 60 },
-    { name: 'bk_switch', label: 'Pindah ke Wi-Fi backup (10 menit)', category: 'Wi-Fi backup', danger: 'high', description: 'Memindahkan STB ke Wi-Fi backup.', timeoutS: 60 },
+    { name: 'bk_switch', label: 'Pindah ke Wi-Fi backup (10 menit)', category: 'Wi-Fi backup', danger: 'high', description: 'Memindahkan STB ke Wi-Fi backup.', timeoutS: 150 },
     { name: 'status', label: 'Cek status', category: 'Sistem', danger: 'none', description: 'Uptime.', timeoutS: 60 },
     { name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'Menghidupkan ulang STB.', timeoutS: 60 },
   ];

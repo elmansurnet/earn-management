@@ -15,16 +15,16 @@ export const PRESETS: PresetInfo[] = [
   { name: 'earnapp_log', label: 'Lihat log EarnApp', category: 'EarnApp', danger: 'none', description: '200 baris terakhir log layanan EarnApp.', timeoutS: 60 },
 
   { name: 'wifiid_status', label: 'Status WiFi.id', category: 'WiFi.id', danger: 'none', description: 'Status login WiFi.id dan mode Wi-Fi (wifiid-stb --status).', timeoutS: 60 },
-  { name: 'wifiid_login', label: 'Login WiFi.id', category: 'WiFi.id', danger: 'none', description: 'Login ke WiFi.id sekarang (wifiid-stb --login).', timeoutS: 60 },
+  { name: 'wifiid_login', label: 'Login WiFi.id', category: 'WiFi.id', danger: 'none', description: 'Login ke WiFi.id sekarang (wifiid-stb --login).', timeoutS: 200 },
   { name: 'wifiid_resume', label: 'Lanjutkan auto-login', category: 'WiFi.id', danger: 'none', description: 'Melanjutkan auto-login yang dijeda (wifiid-stb --resume).', timeoutS: 60 },
   { name: 'wifiid_renew_ip', label: 'Ganti IP publik', category: 'WiFi.id', danger: 'caution', description: 'Logout dan login ulang sampai IP publik berubah; makan waktu sekitar 1-4 menit (wifiid-stb --renew-ip 3).', timeoutS: 300 },
   { name: 'wifiid_service_restart', label: 'Restart layanan WiFi.id', category: 'WiFi.id', danger: 'caution', description: 'Memulai ulang layanan wifiid-stb profil aktif.', timeoutS: 60 },
   { name: 'wifiid_vouchers', label: 'Daftar voucher', category: 'WiFi.id', danger: 'none', description: 'Menampilkan daftar voucher tanpa password (wifiid-stb --voucher-list).', timeoutS: 60 },
-  { name: 'wifiid_check_vouchers', label: 'Cek voucher', category: 'WiFi.id', danger: 'none', description: 'Memeriksa status voucher (wifiid-stb --check-vouchers).', timeoutS: 60 },
+  { name: 'wifiid_check_vouchers', label: 'Cek voucher', category: 'WiFi.id', danger: 'caution', description: 'Cek harian voucher (wifiid-stb --check-vouchers): tidak mencetak apa pun bila sudah dicek hari ini; mode rotasi otomatis bisa mengaktifkan voucher berikutnya dan mengirim pesan Telegram.', timeoutS: 60 },
 
   { name: 'bk_diag', label: 'Diagnosa Wi-Fi backup', category: 'Wi-Fi backup', danger: 'none', description: 'Diagnosa jalur utama dan cadangan (wifiid-stb --bk-diag).', timeoutS: 60 },
   { name: 'bk_primary', label: 'Kembali ke jalur utama', category: 'Wi-Fi backup', danger: 'caution', description: 'Meminta STB kembali ke Wi-Fi utama (wifiid-stb --bk-primary).', timeoutS: 60 },
-  { name: 'bk_switch', label: 'Pindah ke Wi-Fi backup (10 menit)', category: 'Wi-Fi backup', danger: 'high', description: 'Memindahkan STB ke Wi-Fi backup selama 10 menit; koneksi bisa putus sesaat.', timeoutS: 60 },
+  { name: 'bk_switch', label: 'Pindah ke Wi-Fi backup (10 menit)', category: 'Wi-Fi backup', danger: 'high', description: 'Memindahkan STB ke Wi-Fi backup selama 10 menit; koneksi bisa putus sesaat.', timeoutS: 150 },
 
   { name: 'net_check', label: 'Cek jaringan', category: 'Jaringan', danger: 'none', description: 'Pemeriksaan jaringan STB (stb-net-setup check).', timeoutS: 60 },
   { name: 'wifi_qc', label: 'Uji kualitas Wi-Fi', category: 'Jaringan', danger: 'none', description: 'Uji Wi-Fi hanya-baca, sekitar 1 menit (wifi-qc).', timeoutS: 120 },

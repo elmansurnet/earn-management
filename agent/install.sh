@@ -94,7 +94,9 @@ if [ "$DRY" -eq 1 ]; then
   [ "$SKIP" -eq 0 ] || echo "[dry-run] --skip-if-installed: would exit 0 if $BIN_DEST exists and earnapp-agent is active"
   [ -x /usr/local/bin/wifiid-stb ] || echo "[dry-run] warning: /usr/local/bin/wifiid-stb not found on this machine (install-wifiid-stb.sh not run yet?)"
   echo "[dry-run] would install $SCRIPT_DIR/earnapp-agent.service -> $UNIT_DEST"
-  echo "[dry-run] would run: systemctl daemon-reload && systemctl enable --now earnapp-agent"
+  echo "[dry-run] would run: systemctl daemon-reload && systemctl enable --now earnapp-agent && systemctl restart earnapp-agent"
+  echo "[dry-run] (restart: a running agent is replaced by the new binary/env right away, no reboot needed)"
+  echo "[dry-run] would print the running version: $BIN_DEST -version"
   exit 0
 fi
 
@@ -126,4 +128,8 @@ fi
 install -m 644 "$SCRIPT_DIR/earnapp-agent.service" "$UNIT_DEST"
 systemctl daemon-reload
 systemctl enable --now earnapp-agent
-echo "earnapp-agent installed for station '$STATION'. Status: systemctl status earnapp-agent"
+# enable --now does NOT restart a service that is already running: restart so a reinstall/update
+# (new binary, new env, --reset-state) takes effect now instead of after the next reboot.
+systemctl restart earnapp-agent
+echo "earnapp-agent installed for station '$STATION' and restarted. Status: systemctl status earnapp-agent"
+echo "earnapp-agent version now running: $("$BIN_DEST" -version 2>/dev/null || echo unknown)"

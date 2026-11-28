@@ -53,7 +53,9 @@ var Presets = map[string]PresetDef{
 	"earnapp_log":     {Script: "journalctl -u earnapp -n 200 --no-pager", TimeoutS: DefaultTimeoutS},
 	// WiFi.id
 	"wifiid_status":          {Script: "wifiid-stb --status", TimeoutS: DefaultTimeoutS},
-	"wifiid_login":           {Script: "wifiid-stb --login", TimeoutS: DefaultTimeoutS},
+	// --login: up to ~80 s of curl --max-time budget when already associated, plus one nmcli
+	// connection up (default wait 90 s) + 20 s when the Wi-Fi must reconnect first.
+	"wifiid_login":           {Script: "wifiid-stb --login", TimeoutS: 200},
 	"wifiid_resume":          {Script: "wifiid-stb --resume", TimeoutS: DefaultTimeoutS},
 	"wifiid_renew_ip":        {Script: "wifiid-stb --renew-ip 3", TimeoutS: 300},
 	"wifiid_service_restart": {Script: `systemctl restart "wifiid-stb@$(cat /etc/wifiid-stb/active_profile 2>/dev/null || echo default).service"`, TimeoutS: DefaultTimeoutS},
@@ -62,7 +64,9 @@ var Presets = map[string]PresetDef{
 	// Wi-Fi backup
 	"bk_diag":    {Script: "wifiid-stb --bk-diag", TimeoutS: DefaultTimeoutS},
 	"bk_primary": {Script: "wifiid-stb --bk-primary", TimeoutS: DefaultTimeoutS},
-	"bk_switch":  {Script: "wifiid-stb --bk-switch 10", TimeoutS: DefaultTimeoutS},
+	// --bk-switch: nmcli connection up (default wait 90 s) + bk_wait_ssid 25 s + up to 15 s for
+	// internet. Killing it earlier leaves backup.hold/backup.reason without the script's own cleanup.
+	"bk_switch":  {Script: "wifiid-stb --bk-switch 10", TimeoutS: 150},
 	// Jaringan
 	"net_check":        {Script: "stb-net-setup check", TimeoutS: DefaultTimeoutS},
 	"wifi_qc":          {Script: "wifi-qc", TimeoutS: 120},

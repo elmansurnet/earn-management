@@ -82,7 +82,7 @@ func TestPresetCommands(t *testing.T) {
 	if !Presets["reboot"].Reboot || strings.Contains(Presets["reboot"].Script, "systemctl reboot") {
 		t.Errorf("reboot must be flagged Reboot and not reboot inside its script (result first)")
 	}
-	timeouts := map[string]int{"wifi_qc": 120, "wifiid_renew_ip": 300, "update_agent": 120, "status": 60, "bk_switch": 60}
+	timeouts := map[string]int{"wifi_qc": 120, "wifiid_renew_ip": 300, "update_agent": 120, "status": 60, "bk_switch": 150, "wifiid_login": 200}
 	for k, s := range timeouts {
 		if Presets[k].TimeoutS != s {
 			t.Errorf("preset %s timeout %d, want %d", k, Presets[k].TimeoutS, s)
