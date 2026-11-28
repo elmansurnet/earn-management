@@ -121,7 +121,7 @@ Google sering menolak login dari IP datacenter. Sekali saja: di perangkat rumah 
 ## 8. Menambah STB ke-N
 1. Di STB (arm64, systemd) pasang Tailscale dan `tailscale up`.
 2. Salin `agent/install.sh`, `agent/earnapp-agent.service`, dan biner `earnapp-agent-linux-arm64` ke satu folder di STB.
-3. Enroll token **dipilih sendiri oleh pemilik** (string acak >= 16 karakter, mis. `openssl rand -base64 24`), diisi di halaman **Settings** (hanya bisa ditulis, tidak bisa dibaca lagi) dan disimpan pemilik. Token ini hanya dipakai untuk pendaftaran pertama: saat `hello` pertama server membalas token per-STB acak, agent menyimpannya di `/var/lib/earnapp-agent/token` (mode 600) dan memakainya seterusnya; enroll token tidak lagi berlaku untuk STB yang sudah terdaftar. Untuk memasang ulang STB yang sudah terdaftar (token hilang / ganti kartu SD), tekan **Izinkan enroll ulang** di halaman Detail STB dulu, lalu jalankan installer lagi.
+3. Enroll token **dipilih sendiri oleh pemilik** (string acak >= 16 karakter, mis. `openssl rand -base64 24`), diisi di halaman **Settings** (hanya bisa ditulis, tidak bisa dibaca lagi) dan disimpan pemilik. Token ini hanya dipakai untuk pendaftaran pertama: saat `hello` pertama server membalas token per-STB acak, agent menyimpannya di `/etc/earnapp-agent/state` (mode 600) dan memakainya seterusnya; enroll token tidak lagi berlaku untuk STB yang sudah terdaftar. Untuk memasang ulang STB yang sudah terdaftar (token hilang / ganti kartu SD), tekan **Izinkan enroll ulang** di halaman Detail STB dulu, lalu jalankan installer lagi.
 4. Jalankan (cek dulu dengan `--dry-run`):
 ```bash
 echo "<ENROLL_TOKEN>" > token.txt && chmod 600 token.txt     # --token terlihat di ps/riwayat shell; lebih aman pakai --token-file

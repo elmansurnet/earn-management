@@ -5,7 +5,8 @@ set -euo pipefail
 SERVER="" TOKEN="" TOKEN_FILE="" STATION="" BINARY="" DRY=0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE=/etc/earnapp-agent.env
-STATE_DIR=/var/lib/earnapp-agent   # the agent saves its per-STB token here (token, mode 600)
+STATE_DIR=/etc/earnapp-agent      # the agent saves its per-STB token here (state, mode 600)
+QUEUE_DIR=/var/lib/earnapp-agent  # offline queue (samples/events buffered while disconnected)
 BIN_DEST=/usr/local/bin/earnapp-agent
 UNIT_DEST=/etc/systemd/system/earnapp-agent.service
 
@@ -96,8 +97,8 @@ command -v systemctl >/dev/null 2>&1 || die "systemctl not found (systemd requir
 
 install -m 755 "$BINARY" "$BIN_DEST"
 # A (re)install enrolls again with the enroll token: drop any per-STB token saved by a previous agent.
-install -d -m 700 "$STATE_DIR"
-rm -f "$STATE_DIR/token"
+install -d -m 700 "$STATE_DIR" "$QUEUE_DIR"
+rm -f "$STATE_DIR/state" "$QUEUE_DIR/token"
 (
   umask 077
   tmp="$(mktemp "${ENV_FILE}.XXXXXX")"
