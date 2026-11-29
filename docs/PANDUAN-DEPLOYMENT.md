@@ -649,6 +649,19 @@ systemctl status earnapp-agent --no-pager
    bash agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --user root --jobs 3
    ```
    Pakai `--tailscale` bila STB mengizinkan **Tailscale SSH** (`tailscale up --ssh` di STB) dan Anda tidak memakai kunci SSH biasa.
+
+   **Kalau STB Anda login root memakai PASSWORD (bukan kunci SSH)** dan semua STB memakai password yang sama, pakai salah satu:
+   ```bash
+   # a) ketik password sekali (tidak tampil di layar, tidak disimpan):
+   bash agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --ask-password
+
+   # b) atau simpan di berkas sementara (hanya Anda yang boleh baca):
+   printf '%s
+' '<PASSWORD_ROOT_STB>' > rootpw.txt && chmod 600 rootpw.txt
+   bash agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --password-file rootpw.txt
+   shred -u rootpw.txt        # hapus setelah selesai
+   ```
+   Cara kerjanya: skrip tidak pernah menaruh password di baris perintah (tidak terlihat di `ps`) dan tidak mencetaknya (tampil `***`). SSH meminta password lewat berkas bantu sementara (`SSH_ASKPASS`) yang dihapus setelah selesai. Syaratnya: (1) hanya untuk `--user root`; (2) tidak bisa digabung dengan `--tailscale` (Tailscale SSH tidak memakai password); (3) mesin yang menjalankan skrip butuh OpenSSH 8.4 atau lebih baru (VPS Debian 11+/Ubuntu 22.04+ sudah cukup; jalankan dari VPS, bukan dari Windows); (4) di tiap STB, SSH harus mengizinkan login root dengan password: di `/etc/ssh/sshd_config` harus ada `PermitRootLogin yes` dan `PasswordAuthentication yes`, lalu `sudo systemctl restart ssh`. Cek satu STB dulu: `ssh root@<host>` harus meminta password dan berhasil masuk.
 5. Hapus token: `shred -u token.txt`.
 
 Hasil yang benar: tabel ringkasan seperti
@@ -666,6 +679,7 @@ Keamanan token: tidak pernah dicetak, tidak ada di baris perintah SSH/`ps`; diki
 > **Jika gagal:**
 > Bila ada host GAGAL, ringkasan mencetak **8 baris terakhir log host itu** (token disamarkan) dan di akhir menulis `Log per host disimpan di: <folder>`; baca file `log.N` di sana (N = urutan baris di `hosts.txt`, mulai 0). Hapus foldernya bila sudah selesai. Pesan SSH asli ikut tercetak, jadi cocokkan dengan daftar ini:
 > - `Permission denied (publickey...)` = kunci SSH Anda belum terpasang di STB (`ssh-copy-id root@<host>`) atau gunakan `--tailscale`; user non-root butuh `sudo` tanpa password dan `--user NAMA`.
+> - `Permission denied (publickey,password)` atau pesan "periksa password root" saat memakai `--password-file`/`--ask-password` = password salah, atau STB melarang login root dengan password (`PermitRootLogin`/`PasswordAuthentication` di `/etc/ssh/sshd_config`). Coba manual dulu: `ssh root@<host>`.
 > - `REMOTE HOST IDENTIFICATION HAS CHANGED` / `Host key verification failed` = kunci host STB berubah (setelah `identity`/pasang ulang): `ssh-keygen -R <host>`.
 > - Dengan `--tailscale`, tampak diam lalu waktu habis = ACL Tailscale SSH memakai action `check` (menunggu autentikasi ulang di browser). Ubah aturan SSH untuk tag STB menjadi action `accept`.
 > - Pemeriksaan izin token memerlukan `stat` GNU atau BSD (Linux/VPS/macOS); di Windows jalankan dari VPS/WSL.

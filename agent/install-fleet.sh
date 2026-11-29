@@ -6,6 +6,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOSTS_FILE="" SERVER="" TOKEN_FILE="" BINARY="$SCRIPT_DIR/../dist/earnapp-agent-linux-arm64"
 RUSER=root JOBS=3 TIMEOUT=180 DRY=0 TS=0 REINSTALL=0 RESET=0 KEEP=0
+PASS_FILE="" ASK_PASS=0 PASSWORD="" AUTH_MODE=key
 # EARNAPP_FLEET_SKIP_PERM_CHECK=1 skips ONLY the token-file permission check. It exists for check.sh
 # (Windows filesystems ignore chmod); never set it in real use.
 TOKEN=""
@@ -24,7 +25,14 @@ Required:
 
 Options:
   --binary PATH      arm64 agent binary (default: agent/../dist/earnapp-agent-linux-arm64)
-  --user NAME        SSH user on the STBs (default: root; other users need passwordless sudo)
+  --user NAME        SSH user on the STBs (default: root; other users need passwordless sudo and SSH keys)
+  --password-file FILE  log in with a PASSWORD instead of an SSH key (all STBs share the same root password).
+                     First line = the password (file must not be group/world readable, chmod 600).
+                     The password is never put on a command line or printed (shown as ***): ssh asks a tiny
+                     helper script (SSH_ASKPASS, kept in a private 0700 temp dir that is deleted afterwards).
+                     Only for --user root. Needs OpenSSH 8.4+ on the machine that runs this script. The STBs must
+                     allow it: in /etc/ssh/sshd_config  PermitRootLogin yes  and  PasswordAuthentication yes.
+  --ask-password     same as --password-file but type the password now (hidden prompt); nothing is saved
   --jobs N           how many STBs in parallel, 1-10 (default 3)
   --timeout SEC      time limit per ssh/scp step, 10-3600 (default 180)
   --tailscale        use `tailscale ssh` instead of ssh/scp. If your Tailscale ACL has an SSH rule with action
@@ -55,6 +63,8 @@ while [ $# -gt 0 ]; do
     --token-file) need_val "$1" $#; TOKEN_FILE="$2"; shift 2 ;;
     --binary) need_val "$1" $#; BINARY="$2"; shift 2 ;;
     --user) need_val "$1" $#; RUSER="$2"; shift 2 ;;
+    --password-file) need_val "$1" $#; PASS_FILE="$2"; shift 2 ;;
+    --ask-password) ASK_PASS=1; shift ;;
     --jobs) need_val "$1" $#; JOBS="$2"; shift 2 ;;
     --timeout) need_val "$1" $#; TIMEOUT="$2"; shift 2 ;;
     --tailscale) TS=1; shift ;;
@@ -101,6 +111,29 @@ TOKEN="${TOKEN//[[:space:]]/}"
 [ -n "$TOKEN" ] || die "token file is empty: $TOKEN_FILE"
 [[ "$TOKEN" =~ $token_re ]] || die "invalid token: only A-Z a-z 0-9 . _ ~ + / = : - allowed"
 
+# ---- SSH password (optional; for STBs that only accept a root password) ----
+if [ -n "$PASS_FILE" ] && [ "$ASK_PASS" -eq 1 ]; then die "use either --password-file or --ask-password, not both"; fi
+if [ -n "$PASS_FILE" ] || [ "$ASK_PASS" -eq 1 ]; then
+  [ "$TS" -eq 0 ] || die "--password-file/--ask-password do not work with --tailscale (tailscale ssh does not use passwords)"
+  [ "$RUSER" = root ] || die "password login is supported only for --user root (other users need SSH keys + passwordless sudo)"
+  if [ -n "$PASS_FILE" ]; then
+    [ -f "$PASS_FILE" ] || die "password file not found: $PASS_FILE"
+    pperm="$(stat -c '%a' "$PASS_FILE" 2>/dev/null || stat -f '%Lp' "$PASS_FILE" 2>/dev/null || echo 777)"
+    pperm="${pperm: -3}"
+    if [ "${EARNAPP_FLEET_SKIP_PERM_CHECK:-0}" != 1 ] && [ $(( 8#$pperm & 8#077 )) -ne 0 ]; then
+      die "password file $PASS_FILE is readable/writable by others (mode $pperm); run: chmod 600 $PASS_FILE"
+    fi
+    IFS= read -r PASSWORD < "$PASS_FILE" || true
+    PASSWORD="${PASSWORD%$'\r'}"
+  else
+    [ -t 0 ] || die "--ask-password needs an interactive terminal; use --password-file instead"
+    IFS= read -rs -p "Password root STB (tidak ditampilkan): " PASSWORD; echo
+  fi
+  [ -n "$PASSWORD" ] || die "the password is empty"
+  case "$PASSWORD" in *$'\n'*|*$'\r'*) die "the password must be a single line" ;; esac
+  AUTH_MODE=password
+fi
+
 # ---- parse the hosts file (validate everything BEFORE touching any STB) ----
 HOST_LIST=() STATION_LIST=()
 bad=0 lineno=0
@@ -135,6 +168,11 @@ if [ "$DRY" -eq 1 ]; then
   echo "[dry-run] ${#HOST_LIST[@]} host(s); transport: $([ "$TS" -eq 1 ] && echo 'tailscale ssh' || echo 'ssh/scp'); user: $RUSER; jobs: $JOBS; timeout: ${TIMEOUT}s"
   echo "[dry-run] server: $SERVER"
   echo "[dry-run] token: *** (from $TOKEN_FILE; never printed)"
+  if [ "$AUTH_MODE" = password ]; then
+    echo "[dry-run] login: root PASSWORD (***) via SSH_ASKPASS helper; never on a command line"
+  else
+    echo "[dry-run] login: SSH key / agent (BatchMode)"
+  fi
   [ -f "$BINARY" ] && echo "[dry-run] binary: $BINARY" || echo "[dry-run] binary: $BINARY (BELUM ADA - build it first, see the guide)"
   for i in "${!HOST_LIST[@]}"; do
     echo "[dry-run] ${HOST_LIST[$i]} (station ${STATION_LIST[$i]}):"
@@ -165,7 +203,25 @@ else
   tmo() { "$@"; }
 fi
 
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new)
+if [ "$AUTH_MODE" = password ]; then
+  # ssh cannot take a password on its command line. Instead it runs SSH_ASKPASS, a helper that prints the
+  # password from a private file. SSH_ASKPASS_REQUIRE=force makes ssh use it even without a terminal (OpenSSH 8.4+).
+  sshv="$(ssh -V 2>&1 | sed -n 's/^OpenSSH_\([0-9]*\)\.\([0-9]*\).*/\1 \2/p' | head -n1)"
+  if [ -n "$sshv" ]; then
+    set -- $sshv
+    if [ "$1" -lt 8 ] || { [ "$1" -eq 8 ] && [ "$2" -lt 4 ]; }; then
+      die "OpenSSH $1.$2 is too old for --password-file/--ask-password (need 8.4+). Run this script from the VPS (Debian 11+/Ubuntu 22.04+) or install sshpass."
+    fi
+  fi
+  ( umask 077; printf '%s' "$PASSWORD" > "$WORK/pw" )
+  printf '#!/bin/sh\ncat "%s/pw"\n' "$WORK" > "$WORK/askpass"
+  chmod 700 "$WORK/askpass"
+  export SSH_ASKPASS="$WORK/askpass" SSH_ASKPASS_REQUIRE=force
+  export DISPLAY="${DISPLAY:-none:0}"
+  SSH_OPTS=(-o BatchMode=no -o NumberOfPasswordPrompts=1 -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new)
+else
+  SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new)
+fi
 # rsh HOST CMD  (stdin is passed through to the remote command)
 rsh() {
   if [ "$TS" -eq 1 ]; then tmo tailscale ssh "$RUSER@$1" "$2"; else tmo ssh "${SSH_OPTS[@]}" "$RUSER@$1" "$2"; fi
@@ -179,7 +235,13 @@ rput() {
 deploy_host() {
   local host="$1" station="$2" rd sudo_cmd="" script
   [ "$RUSER" = root ] || sudo_cmd="sudo -n "
-  rd="$(rsh "$host" 'umask 077; mktemp -d /tmp/earnapp-fleet.XXXXXX')" || { echo "tidak bisa tersambung (SSH/Tailscale)"; return 1; }
+  rd="$(rsh "$host" 'umask 077; mktemp -d /tmp/earnapp-fleet.XXXXXX')" || {
+    if [ "$AUTH_MODE" = password ]; then
+      echo "tidak bisa tersambung (SSH): periksa password root, dan di STB: PermitRootLogin yes + PasswordAuthentication yes di /etc/ssh/sshd_config"
+    else
+      echo "tidak bisa tersambung (SSH/Tailscale)"
+    fi
+    return 1; }
   rd="${rd//$'\r'/}"
   [[ "$rd" =~ ^/tmp/earnapp-fleet\.[A-Za-z0-9]+$ ]] || { echo "jawaban STB tidak dikenal saat membuat folder sementara"; return 1; }
   rput "$host" "$BINARY" "$rd/earnapp-agent-linux-arm64" || { echo "gagal menyalin biner"; return 1; }
@@ -206,6 +268,7 @@ run_host() { # run_host INDEX
   deploy_host "$host" "$station" >"$log" 2>&1 || rc=$?
   masked="$(cat "$log" 2>/dev/null || true)"
   masked="${masked//$TOKEN/***}"
+  if [ -n "$PASSWORD" ]; then masked="${masked//"$PASSWORD"/***}"; fi
   printf '%s
 ' "$masked" > "$log"
   msg="$(tail -n 1 "$log" 2>/dev/null || true)"

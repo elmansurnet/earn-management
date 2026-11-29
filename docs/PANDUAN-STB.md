@@ -10,7 +10,7 @@ Panduan lengkap: `docs/PANDUAN-DEPLOYMENT.md` bagian 11. Ganti `<...>` dengan ni
 2. **Satu STB:** salin `install.sh`, `earnapp-agent.service`, biner ke STB, lalu
    `sudo bash install.sh --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --station <NAMA>` (token: `chmod 600`, hapus sesudahnya; `--dry-run` untuk uji; `--skip-if-installed` melewati yang sudah terpasang; `--reset-state` menghapus token per-STB agar mendaftar ulang).
 3. **Banyak STB:** `hosts.txt` berisi `nama-host[,station]` per baris, lalu
-   `bash agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --dry-run` (cek rencana; token tampil `***`), ulangi tanpa `--dry-run`. Opsi: `--jobs N` (maks. 10), `--user`, `--tailscale`, `--timeout`, `--reinstall` (pembaruan biner; token per-STB dipertahankan, tanpa enroll ulang), `--reset-state`. Bila ada GAGAL, 8 baris log host dicetak dan folder log disimpan. Hasil: tabel OK/GAGAL per STB.
+   `bash agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --dry-run` (cek rencana; token tampil `***`), ulangi tanpa `--dry-run`. Opsi: `--jobs N` (maks. 10), `--user`, `--tailscale`, `--password-file FILE` atau `--ask-password` (login root dengan PASSWORD yang sama di semua STB; hanya `--user root`, tidak bersama `--tailscale`; butuh OpenSSH 8.4+ dan `PermitRootLogin yes` + `PasswordAuthentication yes` di STB), `--timeout`, `--reinstall` (pembaruan biner; token per-STB dipertahankan, tanpa enroll ulang), `--reset-state`. Bila ada GAGAL, 8 baris log host dicetak dan folder log disimpan. Hasil: tabel OK/GAGAL per STB.
 4. **Cek:** STB muncul di dashboard < 2 menit; `systemctl status earnapp-agent`; uuid `earnapp showid` cocok dengan perangkat EarnApp.
 5. **Enroll:** token enroll dipilih pemilik di Pengaturan, dipakai sekali; token per-STB tersimpan di `/etc/earnapp-agent/state`. Pendaftaran ulang sengaja: **Izinkan enroll ulang** di Detail STB, lalu installer dengan `--reset-state`. Preset `update_agent` hanya menjalankan `/etc/earnapp-agent/update.sh` bila ada (untuk mahir); pembaruan rutin pakai `install-fleet.sh --reinstall`: `install.sh` me-restart agen otomatis (versi baru langsung jalan, tanpa reboot) dan mencetak `earnapp-agent version now running: <versi>` (harus `0.2.1`).
 
@@ -18,7 +18,7 @@ Panduan lengkap: `docs/PANDUAN-DEPLOYMENT.md` bagian 11. Ganti `<...>` dengan ni
 
 **Lencana:** biru Backup Wi-Fi = pakai Wi-Fi cadangan (info, bukan gangguan); kuning Failover; abu Tethering USB; tanpa lencana = jalur utama.
 
-**Masalah umum:** `Permission denied (publickey)` -> pasang kunci SSH atau `--tailscale`; `token file ... readable` -> `chmod 600`; peringatan `wifiid-stb not found` -> jalankan `install-wifiid-stb.sh`; agen ditolak 4401 -> enroll ulang dari dashboard.
+**Masalah umum:** `Permission denied (publickey)` -> pasang kunci SSH, pakai `--tailscale`, atau `--password-file`/`--ask-password` bila STB login dengan password; `token file ... readable` -> `chmod 600`; peringatan `wifiid-stb not found` -> jalankan `install-wifiid-stb.sh`; agen ditolak 4401 -> enroll ulang dari dashboard.
 
 Checksum biner v0.2.1 (`sha256sum dist/earnapp-agent-linux-*`, detail build di `docs/RELEASE-CHECKSUMS.txt`):
 - `earnapp-agent-linux-arm64`: `1454b94f7c08aa10b7ab5e1592f06b99c56826c92dd36573a064c54e620beef2`

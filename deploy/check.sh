@@ -296,6 +296,39 @@ else
   skip "fleet behaviour tests (filesystem does not honour chmod, or stubs not executable)"
 fi
 rm -rf "$FT"
+# fleet installer: root PASSWORD login (SSH_ASKPASS; the password never on a command line or in output)
+for o in --password-file --ask-password; do
+  if echo "$FH" | grep -q -- "$o"; then pass "fleet --help shows $o"; else fail "fleet --help shows $o"; fi
+done
+check "fleet: SSH_ASKPASS_REQUIRE=force" has $F 'SSH_ASKPASS_REQUIRE=force'
+check "fleet: password mode refuses --tailscale" has $F 'do not work with --tailscale'
+check "fleet: password mode only for root" has $F 'only for --user root'
+check "fleet: password masked in logs" has $F 'masked//"\$PASSWORD"'
+FP=$(mktemp -d); mkdir -p "$FP/bin"
+cat > "$FP/bin/ssh" <<'FPEOF'
+#!/bin/bash
+[ "${1:-}" = "-V" ] && { echo "OpenSSH_9.6p1" >&2; exit 0; }
+echo "$*" >> "$FP_DIR/argv.log"
+echo "REQ=${SSH_ASKPASS_REQUIRE:-} PW=$("$SSH_ASKPASS")" >> "$FP_DIR/askpass.log"
+cat > "$FP_DIR/stdin.$$"
+case "$*" in *mktemp*) echo /tmp/earnapp-fleet.test123;; esac
+exit 0
+FPEOF
+cp "$FP/bin/ssh" "$FP/bin/scp"; chmod +x "$FP/bin/ssh" "$FP/bin/scp"
+printf 'stb-01\nstb-02\n' > "$FP/hosts"; printf 'FleetTok3n9\n' > "$FP/tok"; printf 'Pa55 w0rd!x\n' > "$FP/pw"; printf 'bin' > "$FP/agent.bin"
+FPARGS=(--hosts "$FP/hosts" --server ws://100.64.0.1:3000/agent --token-file "$FP/tok" --password-file "$FP/pw" --binary "$FP/agent.bin")
+OUT=$(FP_DIR="$FP" EARNAPP_FLEET_SKIP_PERM_CHECK=1 PATH="$FP/bin:$PATH" bash $F "${FPARGS[@]}" --dry-run 2>&1); RC=$?
+if [ $RC -eq 0 ] && echo "$OUT" | grep -q 'PASSWORD (\*\*\*)' && ! echo "$OUT" | grep -q 'Pa55'; then pass "fleet password: dry-run masks the password"; else fail "fleet password: dry-run masks the password"; fi
+OUT=$(FP_DIR="$FP" EARNAPP_FLEET_SKIP_PERM_CHECK=1 PATH="$FP/bin:$PATH" bash $F "${FPARGS[@]}" --jobs 2 2>&1); RC=$?
+if [ $RC -eq 0 ] && echo "$OUT" | grep -q '2 OK'; then pass "fleet password: real run with stub ssh succeeds"; else fail "fleet password: real run with stub ssh succeeds (rc=$RC)"; fi
+if grep -q 'REQ=force PW=Pa55 w0rd!x' "$FP/askpass.log" 2>/dev/null; then pass "fleet password: ssh gets the password only via the askpass helper (REQUIRE=force)"; else fail "fleet password: ssh gets the password only via the askpass helper"; fi
+if ! grep -q 'Pa55' "$FP/argv.log" 2>/dev/null && ! echo "$OUT" | grep -q 'Pa55' && ! grep -l 'Pa55' "$FP"/stdin.* >/dev/null 2>&1; then pass "fleet password: never on an ssh/scp command line, stdin or output"; else fail "fleet password: never on an ssh/scp command line, stdin or output"; fi
+if grep -q 'BatchMode=no' "$FP/argv.log" 2>/dev/null; then pass "fleet password: BatchMode=no (so ssh may ask for the password)"; else fail "fleet password: BatchMode=no"; fi
+OUT=$(EARNAPP_FLEET_SKIP_PERM_CHECK=1 PATH="$FP/bin:$PATH" bash $F "${FPARGS[@]}" --tailscale --dry-run 2>&1); RC=$?
+if [ $RC -ne 0 ] && echo "$OUT" | grep -q 'tailscale'; then pass "fleet password: --tailscale rejected"; else fail "fleet password: --tailscale rejected"; fi
+OUT=$(EARNAPP_FLEET_SKIP_PERM_CHECK=1 bash $F "${FPARGS[@]}" --user bob --dry-run 2>&1); RC=$?
+if [ $RC -ne 0 ] && echo "$OUT" | grep -q 'only for --user root'; then pass "fleet password: non-root user rejected"; else fail "fleet password: non-root user rejected"; fi
+rm -rf "$FP"
 # guide
 check "guide: heading Nginx" has $G '^#+ .*Nginx'
 check "guide: heading Apache" has $G '^#+ .*Apache'
