@@ -169,17 +169,17 @@ Hasil yang benar: daftar aturan berisi 22, banyak baris 80,443 dari IP Cloudflar
 
 ## 4. Memasang Node.js, membangun server dan web
 
-**4.1 Pasang Node.js 20 atau lebih baru.** Node.js = mesin yang menjalankan server.
+**4.1 Pasang Node.js 22.12 atau lebih baru.** Node.js = mesin yang menjalankan server. (Node 20 sudah tidak didukung; alat build web dan tes membutuhkan Node >= 22.12.)
 ```bash
 node -v
 ```
-Jika menampilkan `v20` atau lebih tinggi, lewati ke 4.2. Jika tidak ada/terlalu lama:
+Cek `node -v` di VPS: jika menampilkan `v22.12.0` atau lebih tinggi, lewati ke 4.2. Bila lebih rendah dari 22.12 (atau tidak ada), perbarui Node dulu sebelum `npm ci`:
 ```bash
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt install -y nodejs
 node -v
 ```
-Hasil yang benar: `v22.x.x`. (aaPanel: App Store -> Node.js version manager juga boleh, asal `node -v` di terminal >= 20.)
+Hasil yang benar: `v22.12.0` atau lebih baru. (aaPanel: App Store -> Node.js version manager juga boleh, asal `node -v` di terminal >= 22.12.)
 
 **4.2 Unduh kode dan build.** Build = mengubah kode sumber menjadi program siap jalan.
 
