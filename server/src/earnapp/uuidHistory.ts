@@ -22,6 +22,17 @@ export function setStationUuid(db: Database, stationId: number, uuid: string | n
   return db.transaction((): boolean => {
     const row = db.prepare('SELECT earnapp_uuid u FROM stations WHERE id = ?').get(stationId) as { u: string | null } | undefined;
     if (!row) return false;
+    // Another station already owns this uuid (cloned image / buggy agent): keep the previous mapping.
+    // Audit is throttled: one `station_uuid_conflict` per (station, uuid) per hour. No UNIQUE index
+    // (existing DBs may hold duplicates).
+    if (row.u !== uuid && db.prepare('SELECT 1 FROM stations WHERE earnapp_uuid = ? AND id != ?').get(uuid, stationId)) {
+      const name = (db.prepare('SELECT name FROM stations WHERE id = ?').get(stationId) as { name: string }).name;
+      const recent = db.prepare(
+        "SELECT 1 FROM audit WHERE action = 'station_uuid_conflict' AND ts >= ? AND json_extract(detail_json, '$.stationId') = ? AND json_extract(detail_json, '$.uuid') = ? LIMIT 1")
+        .get(Date.now() - 3_600_000, stationId, uuid);
+      if (!recent) writeAudit(db, { action: 'station_uuid_conflict', detail: { stationId, station: name, uuid } });
+      return false;
+    }
     const open = db.prepare('SELECT uuid FROM station_uuid_history WHERE station_id = ? AND to_ts IS NULL').all(stationId) as { uuid: string }[];
     const close = (): void => { db.prepare('UPDATE station_uuid_history SET to_ts = ? WHERE station_id = ? AND to_ts IS NULL').run(ts, stationId); };
     const openRow = (): void => { db.prepare('INSERT INTO station_uuid_history(station_id, uuid, from_ts) VALUES (?,?,?)').run(stationId, uuid, ts); };

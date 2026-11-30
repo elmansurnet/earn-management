@@ -518,6 +518,20 @@ describe('uuid updates', () => {
     expect(hist()).toHaveLength(1);
   });
 
+  it("a uuid frame carrying another station's uuid leaves both mappings intact and the socket open", async () => {
+    await enrolled('sdk-node-aaa'); // stb-01
+    const ws = await connect();
+    const m = nextMsg(ws);
+    ws.send(hello('good', 'sdk-node-bbb', 'stb-02'));
+    await m;
+    ws.send(JSON.stringify({ t: 'uuid', earnapp_uuid: 'sdk-node-aaa' }));
+    await wait(150);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    const rows = db.prepare('SELECT name, earnapp_uuid u FROM stations ORDER BY name').all();
+    expect(rows).toEqual([{ name: 'stb-01', u: 'sdk-node-aaa' }, { name: 'stb-02', u: 'sdk-node-bbb' }]);
+    expect(db.prepare("SELECT 1 FROM audit WHERE action='station_uuid_conflict'").all()).toHaveLength(1);
+  });
+
   it('hello with a new uuid records history; hello with null keeps the mapping', async () => {
     const { token } = await enrolled('sdk-node-aaa');
     const ws2 = await connect();

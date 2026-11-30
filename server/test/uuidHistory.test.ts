@@ -51,6 +51,26 @@ describe('uuid history', () => {
     expect(stationUuids(db, 4)).toEqual(['sdk-node-next', 'sdk-node-legacy']);
   });
 
+  it('a uuid already mapped to another station is rejected: nothing changes, audit written once per hour', () => {
+    db.prepare("INSERT INTO stations(id, name, earnapp_uuid, token_hash) VALUES (5,'stb-05','sdk-node-b','h')").run();
+    expect(setStationUuid(db, 5, 'sdk-node-old', 5000)).toBe(false); // sdk-node-old belongs to station 1
+    expect(setStationUuid(db, 5, 'sdk-node-old', 6000)).toBe(false);
+    expect((db.prepare('SELECT earnapp_uuid u FROM stations WHERE id=5').get() as { u: string }).u).toBe('sdk-node-b');
+    expect(cur()).toBe('sdk-node-old');
+    expect(db.prepare('SELECT 1 FROM station_uuid_history WHERE station_id=5').all()).toHaveLength(0);
+    expect(hist()).toHaveLength(1);
+    expect(db.prepare("SELECT 1 FROM events WHERE kind='uuid_changed'").all()).toHaveLength(0);
+    const a = db.prepare("SELECT detail_json d FROM audit WHERE action='station_uuid_conflict'").all() as { d: string }[];
+    expect(a).toHaveLength(1);
+    expect(JSON.parse(a[0]!.d)).toMatchObject({ stationId: 5, station: 'stb-05', uuid: 'sdk-node-old' });
+    // a different conflicting uuid is audited separately; a free uuid still changes normally
+    db.prepare("INSERT INTO stations(id, name, earnapp_uuid, token_hash) VALUES (6,'stb-06','sdk-node-c','h')").run();
+    expect(setStationUuid(db, 5, 'sdk-node-c', 7000)).toBe(false);
+    expect(db.prepare("SELECT 1 FROM audit WHERE action='station_uuid_conflict'").all()).toHaveLength(2);
+    expect(setStationUuid(db, 5, 'sdk-node-free', 8000)).toBe(true);
+    expect((db.prepare('SELECT earnapp_uuid u FROM stations WHERE id=5').get() as { u: string }).u).toBe('sdk-node-free');
+  });
+
   it('first mapping of a station with a null uuid is recorded', () => {
     db.prepare("INSERT INTO stations(id, name, earnapp_uuid, token_hash) VALUES (3,'stb-03',NULL,'h')").run();
     expect(stationUuids(db, 3)).toEqual([]);
