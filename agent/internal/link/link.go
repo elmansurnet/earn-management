@@ -63,6 +63,8 @@ type Deps struct {
 	After func(d time.Duration) <-chan time.Time
 	// Now is the clock for back-off decisions (default time.Now).
 	Now func() time.Time
+	// UUIDEvery overrides the package default (5 min) for the periodic uuid re-check.
+	UUIDEvery time.Duration
 	// SaveState persists the per-station token (default: atomic file write).
 	SaveState func(path, tok string) error
 }
@@ -90,6 +92,10 @@ const (
 	maxCommands  = 16
 )
 
+// uuidEvery: how often `earnapp showid` is re-checked while connected (tests shorten it).
+// Deps.UUIDEvery, when set, overrides it.
+var uuidEvery = 5 * time.Minute
+
 // showIDTimeout bounds `earnapp showid` so it never delays the hello.
 var showIDTimeout = 5 * time.Second
 
@@ -103,7 +109,8 @@ type agent struct {
 	d    Deps
 	logf func(string, ...any)
 
-	notify chan struct{} // queue has new messages
+	notify    chan struct{} // queue has new messages
+	uuidNudge chan struct{} // request an immediate uuid check (buffered 1)
 
 	mu           sync.Mutex
 	token        string
@@ -149,7 +156,7 @@ func Run(ctx context.Context, cfg Config, d Deps) error {
 	if d.Dialer == nil {
 		d.Dialer = &websocket.Dialer{HandshakeTimeout: 15 * time.Second, Proxy: http.ProxyFromEnvironment}
 	}
-	a := &agent{cfg: cfg, d: d, logf: d.Log, notify: make(chan struct{}, 1), cmdSem: make(chan struct{}, maxCommands)}
+	a := &agent{cfg: cfg, d: d, logf: d.Log, notify: make(chan struct{}, 1), uuidNudge: make(chan struct{}, 1), cmdSem: make(chan struct{}, maxCommands)}
 	if a.logf == nil {
 		a.logf = log.Printf
 	}
@@ -279,8 +286,51 @@ func (a *agent) eventPump(ctx context.Context) {
 				continue // server-only event kind
 			}
 			a.push(ev)
+			if ev.Kind == "earnapp_restart" {
+				a.NudgeUUID() // a reinstall shows up as a restart: re-read the id now
+			}
 		}
 	}
+}
+
+// NudgeUUID asks the connected session to re-check `earnapp showid` right away. Non-blocking:
+// a pending request already covers a second one.
+func (a *agent) NudgeUUID() {
+	select {
+	case a.uuidNudge <- struct{}{}:
+	default:
+	}
+}
+
+// uuidWatcher re-reads the EarnApp id every uuidEvery (and on NudgeUUID) and sends one
+// {"t":"uuid"} frame when it is non-nil and differs from the last value sent or helloed.
+func (a *agent) uuidWatcher(ctx context.Context, last *string) {
+	every := a.d.UUIDEvery
+	if every <= 0 {
+		every = uuidEvery
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-a.uuidNudge:
+		}
+		id := a.showID(ctx)
+		if id == nil || ctx.Err() != nil || (last != nil && *last == *id) {
+			continue
+		}
+		v := *id
+		last = &v
+		a.push(uuidFrame{T: "uuid", EarnappUUID: v})
+	}
+}
+
+type uuidFrame struct {
+	T           string `json:"t"`
+	EarnappUUID string `json:"earnapp_uuid"`
 }
 
 func (a *agent) showID(ctx context.Context) *string {
@@ -393,7 +443,8 @@ func (a *agent) session(ctx context.Context) (int, error) {
 		swg.Wait()
 	}()
 
-	swg.Add(4)
+	swg.Add(5)
+	go func() { defer swg.Done(); a.uuidWatcher(sctx, uuid) }()
 	go func() { // closes the socket when the session ends (unblocks ReadMessage)
 		defer swg.Done()
 		<-sctx.Done()

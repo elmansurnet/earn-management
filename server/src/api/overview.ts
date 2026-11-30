@@ -2,6 +2,7 @@ import type { Database } from 'better-sqlite3';
 import { attributeEarnings, findSharedIps, type IpSpan } from '../analytics/ipStats.js';
 import { dayStartTs } from '../analytics/dayBoundary.js';
 import { earnedSince, hourlyDeltas, lastCheckpointTs, recentWithdrawals, LEGACY_SNAPSHOT_SQL } from '../analytics/earnings.js';
+import { stationUuids } from '../earnapp/uuidHistory.js';
 import type { Outcome } from '../repair/ladder.js';
 import type { SettingsService } from './settings.js';
 import { loadStationStates, type StationState } from './stationState.js';
@@ -73,13 +74,16 @@ export function buildOverview(db: Database, settings: SettingsService, state: Ru
   const uuids: string[] = [];
   for (const s of states) {
     if (!s.uuid) continue;
-    uuids.push(s.uuid);
-    earned24h.set(s.uuid, earnedSince(db, [s.uuid], now - DAY));
+    // Sum over ALL of the station's uuids (a reinstall gives a new uuid); isIdle still sees the current one only.
+    const mine = stationUuids(db, s.id);
+    uuids.push(...mine);
+    earned24h.set(s.uuid, earnedSince(db, mine, now - DAY));
   }
   const earnedToday = earnedSince(db, uuids, dayStart);
 
-  const spans = db.prepare(`SELECT s.earnapp_uuid u, h.ip, h.from_ts f, h.to_ts t FROM ip_history h JOIN stations s ON s.id = h.station_id
-    WHERE s.earnapp_uuid IS NOT NULL AND (h.to_ts IS NULL OR h.to_ts >= ?) ORDER BY h.from_ts`).all(now - 7 * DAY) as { u: string; ip: string; f: number; t: number | null }[];
+  const spans = db.prepare(`SELECT u.uuid u, h.ip, h.from_ts f, h.to_ts t FROM ip_history h
+    JOIN (SELECT station_id, uuid FROM station_uuid_history UNION SELECT id, earnapp_uuid FROM stations WHERE earnapp_uuid IS NOT NULL) u ON u.station_id = h.station_id
+    WHERE (h.to_ts IS NULL OR h.to_ts >= ?) ORDER BY h.from_ts`).all(now - 7 * DAY) as { u: string; ip: string; f: number; t: number | null }[];
   const timeline = new Map<string, IpSpan[]>();
   for (const s of spans) { const l = timeline.get(s.u) ?? []; l.push({ ip: s.ip, from: s.f, to: s.t }); timeline.set(s.u, l); }
   const ipRanking = [...attributeEarnings(all, timeline)].map(([ip, e]) => ({ ip, earned7d: round(e) }))
@@ -146,7 +150,7 @@ export function buildStationDetail(db: Database, settings: SettingsService, stat
   const states = loadStationStates(db, now, settings.idleCycles(), settings.session().status === 'valid');
   const me = states.find((s) => s.name === name)!;
   const earned24h = new Map<string, number>();
-  if (me.uuid) earned24h.set(me.uuid, earnedSince(db, [me.uuid], now - DAY));
+  if (me.uuid) earned24h.set(me.uuid, earnedSince(db, stationUuids(db, me.id), now - DAY));
   const online = states.filter((s) => s.status !== 'offline');
   const shared = new Set([...findSharedIps(online.map((s) => ({ station: s.name, ip: s.last?.public_ip ?? null })))].flatMap(([, st]) => [...st]));
   const station = rows([me], earned24h, shared, loadLinks(db, [me], now))[0]!;

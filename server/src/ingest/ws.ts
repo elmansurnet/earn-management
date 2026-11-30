@@ -3,6 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import type { Database } from 'better-sqlite3';
 import { recordLink } from '../analytics/linkMode.js';
+import { setStationUuid } from '../earnapp/uuidHistory.js';
 import { parseAgentMessage, parseLink, type Enrolled, type Hello } from '../protocol.js';
 import type { Bus } from '../bus.js';
 
@@ -82,8 +83,6 @@ export function attachIngest(
     return h;
   }
   const insStation = db.prepare('INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES (?,?,?)');
-  // A null uuid (e.g. `earnapp showid` failed after a reboot) never erases a known mapping.
-  const updUuid = db.prepare('UPDATE stations SET earnapp_uuid = COALESCE(?, earnapp_uuid) WHERE id = ?');
   const setToken = db.prepare('UPDATE stations SET token_hash = ? WHERE id = ?');
   const insSample = db.prepare(
     `INSERT OR REPLACE INTO samples(station_id, ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active, earnapp_since_s)
@@ -112,7 +111,7 @@ export function attachIngest(
     const enroll = enrollHash();
     const isEnroll = !!enroll && safeEqualHex(enroll, hash);
     if (row && row.token_hash !== REENROLL && safeEqualHex(row.token_hash, hash) && !isEnroll) {
-      updUuid.run(h.earnapp_uuid, row.id);
+      setStationUuid(db, row.id, h.earnapp_uuid, Date.now());
       return { id: row.id };
     }
     if (!isEnroll) return null;
@@ -124,10 +123,12 @@ export function attachIngest(
       if (now?.token_hash !== seen) return null;
       if (now) {
         setToken.run(sha256(issued), now.id);
-        updUuid.run(h.earnapp_uuid, now.id);
+        setStationUuid(db, now.id, h.earnapp_uuid, Date.now());
         return now.id;
       }
-      return Number(insStation.run(h.station, h.earnapp_uuid, sha256(issued)).lastInsertRowid);
+      const id = Number(insStation.run(h.station, h.earnapp_uuid, sha256(issued)).lastInsertRowid);
+      setStationUuid(db, id, h.earnapp_uuid, Date.now()); // same uuid: just opens the first history row
+      return id;
     });
     return { issued, commit: () => commit() };
   }
@@ -197,7 +198,7 @@ export function attachIngest(
         case 'hello':
           if (msg.station) {
             const row = getStation.get(msg.station) as { id: number } | undefined;
-            if (row?.id === stationId) updUuid.run(msg.earnapp_uuid, stationId);
+            if (row?.id === stationId) setStationUuid(db, stationId, msg.earnapp_uuid, now);
           }
           break;
         case 'sample': {
@@ -223,6 +224,7 @@ export function attachIngest(
           insEvent.run(stationId, resolveTs(msg.ts, now, secondsTs(stationId, stationName!)), msg.kind, msg.detail);
           bus.emit('agent_event', stationId, msg);
           break;
+        case 'uuid': setStationUuid(db, stationId, msg.earnapp_uuid, now); break; // authenticated stations only (stationId set)
         case 'cmd_result': bus.emit('cmd_result', stationId, msg); break;
         // Consumers (TerminalBridge) only act on frames of their own session AND station.
         case 'pty_data': bus.emit('pty_data', stationId, msg); break;

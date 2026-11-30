@@ -44,6 +44,18 @@ describe('Poller', () => {
     expect(get('earnapp_session_status')).toBe('valid');
     expect(get('earnapp_session_checked_at')).toBe('5000');
   });
+  it('after a uuid change the old uuid is unmapped (no snapshot) while its history stays readable', async () => {
+    db.prepare('INSERT INTO earn_snapshots(uuid, ts, earned, earned_total) VALUES (?,?,?,?)').run('u3', 1000, 0.3, 3);
+    db.prepare("UPDATE stations SET earnapp_uuid='sdk-node-n3' WHERE name='stb-3'").run();
+    const nu: EarnappDevice = { ...dev(3), uuid: 'sdk-node-n3', title: 'new3' };
+    const p = new Poller(db, prov(async () => [dev(3), nu]), bus, { intervalMs: 1000 }, () => 5000);
+    const polls: any[] = [];
+    bus.on('poll', (e) => polls.push(e));
+    await p.pollOnce();
+    expect(polls[0]).toMatchObject({ mapped: 1, unmapped: 1, unmappedTitles: ['dev3'] });
+    expect(db.prepare("SELECT ts FROM earn_snapshots WHERE uuid='u3'").all()).toEqual([{ ts: 1000 }]);
+    expect(db.prepare("SELECT 1 FROM earn_snapshots WHERE uuid='sdk-node-n3'").all()).toHaveLength(1);
+  });
   it('SessionExpiredError stores expired, no snapshot, no throw', async () => {
     const p = new Poller(db, prov(async () => { throw new SessionExpiredError(); }), bus, { intervalMs: 1000 }, () => 7);
     await expect(p.pollOnce()).resolves.toBeUndefined();

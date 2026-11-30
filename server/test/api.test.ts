@@ -9,6 +9,7 @@ import { buildApp, listRoutes, type AppDeps } from '../src/api/routes.js';
 import { buildOverview, buildStationDetail, OVERVIEW_SNAPSHOT_SQL } from '../src/api/overview.js';
 import { createHash } from 'node:crypto';
 import { SettingsService } from '../src/api/settings.js';
+import { setStationUuid } from '../src/earnapp/uuidHistory.js';
 import { dayStartTs } from '../src/analytics/dayBoundary.js';
 import { LiveHub } from '../src/api/live.js';
 import { SessionStore } from '../src/auth/session.js';
@@ -381,6 +382,23 @@ describe('overview earning (checkpoints, day boundary)', () => {
     const o = (await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } })).json() as Overview;
     expect(o.stations.find((s) => s.name === 'stb-01')!.status).toBe('idle');
     expect(o.stations.find((s) => s.name === 'stb-02')!.status).toBe('earning');
+  });
+});
+
+describe('overview with uuid history', () => {
+  it('station earning sums all its uuids; old uuid on the dashboard is unmapped (no alert); isIdle sees only the current uuid', async () => {
+    const { app, db } = setup();
+    const { cookie } = await login(app);
+    const now = Date.now();
+    // stb-01 reinstalled: u-1 (old: +0.5 in 24h from seed) -> u-new
+    expect(setStationUuid(db, 1, 'sdk-node-new', now - 3 * H)).toBe(true);
+    const cp = db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)');
+    cp.run('sdk-node-new', Math.floor((now - 2 * H) / H) * H, now - 2 * H, 0.1, 2);
+    cp.run('sdk-node-new', Math.floor((now - 1 * H) / H) * H, now - H + 1000, 0.35, 2.25);
+    const o = (await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } })).json() as Overview;
+    const row = o.stations.find((s) => s.name === 'stb-01')!;
+    expect(row.earned24h).toBeCloseTo(0.5 + 0.25, 6);
+    expect(row.status).not.toBe('idle');
   });
 });
 

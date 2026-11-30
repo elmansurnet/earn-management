@@ -685,3 +685,111 @@ func TestSaveStateAtomic(t *testing.T) {
 		t.Fatal("missing state must be empty")
 	}
 }
+
+// ---------- uuid updates ----------
+
+// uuidFrames collects every {"t":"uuid"} frame received on c.
+func uuidFrames(c *conn, out chan<- string) {
+	go func() {
+		for m := range c.in {
+			if m["t"] == "uuid" {
+				out <- m["earnapp_uuid"].(string)
+			}
+		}
+	}()
+}
+
+func TestUUIDChangeIsReportedOnce(t *testing.T) {
+	old := uuidEvery
+	uuidEvery = 20 * time.Millisecond
+	defer func() { uuidEvery = old }()
+	s := newServer(t)
+	h := newHarness(t, s.url())
+	var cur atomic.Pointer[string]
+	first := "sdk-node-aaa"
+	cur.Store(&first)
+	h.deps.ShowID = func(ctx context.Context) *string { return cur.Load() }
+	h.start(t)
+	c := s.next()
+	if m := c.recv(t); m["earnapp_uuid"] != "sdk-node-aaa" {
+		t.Fatalf("hello %v", m)
+	}
+	got := make(chan string, 8)
+	uuidFrames(c, got)
+	time.Sleep(150 * time.Millisecond) // several checks, same id: nothing is sent
+	select {
+	case u := <-got:
+		t.Fatalf("unchanged id must not be sent, got %q", u)
+	default:
+	}
+	next := "sdk-node-bbb"
+	cur.Store(&next)
+	select {
+	case u := <-got:
+		if u != "sdk-node-bbb" {
+			t.Fatalf("uuid frame %q", u)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no uuid frame")
+	}
+	time.Sleep(150 * time.Millisecond)
+	select {
+	case u := <-got:
+		t.Fatalf("duplicate uuid frame %q", u)
+	default:
+	}
+	// a failing showid (nil) never sends anything
+	cur.Store(nil)
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case u := <-got:
+		t.Fatalf("nil id sent %q", u)
+	default:
+	}
+}
+
+func TestUUIDRestartEventTriggersImmediateCheck(t *testing.T) {
+	old := uuidEvery
+	uuidEvery = time.Hour // only the nudge can trigger the check
+	defer func() { uuidEvery = old }()
+	s := newServer(t)
+	h := newHarness(t, s.url())
+	var cur atomic.Pointer[string]
+	first := "sdk-node-aaa"
+	cur.Store(&first)
+	h.deps.ShowID = func(ctx context.Context) *string { return cur.Load() }
+	ev := make(chan events.Event, 2)
+	h.deps.Events = ev
+	h.start(t)
+	c := s.next()
+	c.recv(t)
+	got := make(chan string, 4)
+	uuidFrames(c, got)
+	next := "sdk-node-ccc"
+	cur.Store(&next)
+	ev <- events.Event{T: "event", TS: time.Now().UnixMilli(), Kind: "earnapp_restart", Detail: "x"}
+	select {
+	case u := <-got:
+		if u != "sdk-node-ccc" {
+			t.Fatalf("uuid frame %q", u)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("restart event did not trigger a uuid check")
+	}
+}
+
+func TestNudgeUUIDNeverBlocks(t *testing.T) {
+	a := &agent{uuidNudge: make(chan struct{}, 1)}
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 5; i++ {
+			a.NudgeUUID()
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("NudgeUUID blocked")
+	}
+}
