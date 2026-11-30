@@ -8,7 +8,7 @@ const NEW = [
   'wifiid_status', 'wifiid_login', 'wifiid_resume', 'wifiid_renew_ip', 'wifiid_service_restart', 'wifiid_vouchers', 'wifiid_check_vouchers',
   'bk_diag', 'bk_primary', 'bk_switch',
   'net_check', 'wifi_qc', 'tailscale_status',
-  'status', 'reboot', 'restart_tailscale', 'update_agent',
+  'status', 'reboot', 'restart_tailscale', 'update_agent', 'agent_uninstall',
 ];
 
 describe('presets', () => {
@@ -24,6 +24,9 @@ describe('presets', () => {
     expect(presetTimeoutS('bk_switch')).toBe(150);
     expect(presetTimeoutS('wifiid_login')).toBe(200);
     expect(presetDanger('reboot')).toBe('high');
+    expect(presetDanger('agent_uninstall')).toBe('high');
+    expect(presetTimeoutS('agent_uninstall')).toBe(30);
+    expect(PRESETS.find((p) => p.name === 'agent_uninstall')).toMatchObject({ label: 'Cabut agen dari STB', category: 'Sistem' });
     expect(presetDanger('restart_earnapp')).toBe('caution');
     expect(presetDanger('wifiid_renew_ip')).toBe('caution');
     expect(presetDanger('status')).toBe('none');

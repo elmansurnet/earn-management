@@ -190,6 +190,20 @@ type Executor struct {
 	Sleep     func(ctx context.Context, d time.Duration)
 	// UpdateCheck decides whether update_agent may run UpdateScriptPath (default checkUpdateScript).
 	UpdateCheck func() (bool, string)
+	// Detach starts argv without waiting for what it starts (default runDetached; tests inject a
+	// recorder so the uninstall is never executed).
+	Detach func(ctx context.Context, argv []string) error
+}
+
+// runDetached runs argv (systemd-run --no-block returns as soon as the unit is queued). It is
+// deliberately not tied to ctx: the agent may be stopping, the removal must still be queued.
+func runDetached(_ context.Context, argv []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := osexec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = commandEnv("dumb") // PATH for systemd-run; the agent's secrets stay out
+	cmd.Dir = "/"
+	return cmd.Run()
 }
 
 // runPreset runs def with its own timeout; an Update preset runs UpdateScriptPath only when the
@@ -226,14 +240,15 @@ func errResult(id, msg string) CmdResult {
 }
 
 // Handle runs r and passes the result to emit (which queues it). For a reboot preset the reboot
-// happens only after emit returned and RebootDelay elapsed, so the result is sent first.
+// happens only after emit returned and RebootDelay elapsed, so the result is sent first. The same
+// holds for agent_uninstall (Uninstall), whose removal starts only when its precheck exited 0.
 func (e *Executor) Handle(ctx context.Context, r Request, emit func(CmdResult)) {
 	timeout := 0
 	if r.TimeoutS >= 1 {
 		timeout = int(min(r.TimeoutS, MaxShellTimeoutS))
 	}
 	var res CmdResult
-	var reboot bool
+	var reboot, uninstall bool
 	switch r.Kind {
 	case "preset":
 		def, ok := lookupPreset(r.Name)
@@ -243,6 +258,7 @@ func (e *Executor) Handle(ctx context.Context, r Request, emit func(CmdResult)) 
 		}
 		res = e.runPreset(ctx, def) // the request's timeout_s is ignored for presets
 		reboot = def.Reboot
+		uninstall = def.Uninstall && res.ExitCode == 0 && !res.TimedOut
 	case "shell":
 		if strings.TrimSpace(r.Script) == "" {
 			res = errResult(r.ID, "empty script")
@@ -254,7 +270,7 @@ func (e *Executor) Handle(ctx context.Context, r Request, emit func(CmdResult)) 
 	}
 	res.T, res.ID = "cmd_result", r.ID
 	emit(res)
-	if !reboot {
+	if !reboot && !uninstall {
 		return
 	}
 	sleep := e.Sleep
@@ -268,7 +284,15 @@ func (e *Executor) Handle(ctx context.Context, r Request, emit func(CmdResult)) 
 	}
 	sleep(ctx, RebootDelay)
 	if ctx.Err() != nil {
-		return // agent shutting down: do not reboot behind its back
+		return // agent shutting down: do not reboot / uninstall behind its back
+	}
+	if uninstall {
+		detach := e.Detach
+		if detach == nil {
+			detach = runDetached
+		}
+		_ = detach(ctx, UninstallArgv())
+		return
 	}
 	systemctl := e.Systemctl
 	if systemctl == nil {

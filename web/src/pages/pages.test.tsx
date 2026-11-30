@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   reenroll: vi.fn(),
   startMaintenance: vi.fn(),
   endMaintenance: vi.fn(),
+  deleteStation: vi.fn(),
 }));
 
 vi.mock('../store', () => ({ useOverview: () => h.state }));
@@ -29,6 +30,7 @@ vi.mock('../api', () => {
     ApiError, LOGOUT_EVENT: 'earnapp:logout', login: h.login, logout: h.logout, getStation: h.getStation, getSettings: h.getSettings,
     putSettings: h.putSettings, getAudit: h.getAudit, getPresets: h.getPresets, repair: h.repair, streamCommands: h.streamCommands,
     getCommands: h.getCommands, getCommand: h.getCommand, reenroll: h.reenroll, startMaintenance: h.startMaintenance, endMaintenance: h.endMaintenance,
+    deleteStation: h.deleteStation,
   };
 });
 vi.mock('../components/TerminalView', () => ({ TerminalView: ({ url }: { url: string }) => <div data-testid="terminal" data-url={url} /> }));
@@ -63,7 +65,8 @@ async function* lines(ls: CommandLine[]): AsyncGenerator<CommandLine> { for (con
 const okRes = { exit_code: 0, stdout: 'hello', stderr: '', timed_out: false };
 
 beforeEach(() => {
-  for (const k of ['login', 'logout', 'getStation', 'getSettings', 'putSettings', 'getAudit', 'getPresets', 'repair', 'streamCommands', 'getCommands', 'getCommand', 'reenroll', 'startMaintenance', 'endMaintenance'] as const) h[k].mockReset();
+  for (const k of ['login', 'logout', 'getStation', 'getSettings', 'putSettings', 'getAudit', 'getPresets', 'repair', 'streamCommands', 'getCommands', 'getCommand', 'reenroll', 'startMaintenance', 'endMaintenance', 'deleteStation'] as const) h[k].mockReset();
+  h.deleteStation.mockResolvedValue({ deleted: true, agentUninstall: 'not_requested' });
   h.getCommands.mockResolvedValue([]);
   h.reenroll.mockResolvedValue({ ok: true });
   h.startMaintenance.mockResolvedValue({ maintenanceUntil: Date.now() + 3_600_000 });
@@ -580,6 +583,60 @@ describe('StationDetail', () => {
     await waitFor(() => expect(h.repair).toHaveBeenCalledWith(['STB-1']));
     fireEvent.click(screen.getByRole('button', { name: 'Restart EarnApp' }));
     await waitFor(() => expect(h.streamCommands).toHaveBeenCalledWith({ targets: ['STB-1'], spec: { kind: 'preset', name: 'restart_earnapp' } }));
+  });
+
+  it('Hapus STB: dialog warns it is permanent, needs the exact name typed, offers maintenance 60 min and agent uninstall', async () => {
+    h.deleteStation.mockResolvedValue({ deleted: true, agentUninstall: 'ok' });
+    await mount();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Hapus STB' }));
+    const dlg = screen.getByRole('dialog', { name: 'Hapus STB' });
+    expect(dlg).toHaveTextContent(/permanen/i);
+    expect(dlg).toHaveTextContent(/tidak bisa dibatalkan/i);
+    const go = within(dlg).getByRole('button', { name: 'Hapus permanen' });
+    expect(go).toBeDisabled();
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Aktifkan Perawatan 60 menit' }));
+    await waitFor(() => expect(h.startMaintenance).toHaveBeenCalledWith('STB-1', 60));
+    const box = within(dlg).getByRole('checkbox', { name: 'Cabut agen dari STB juga' });
+    expect(box).toBeEnabled();
+    fireEvent.click(box);
+    const input = within(dlg).getByRole('textbox', { name: 'Nama STB' });
+    fireEvent.change(input, { target: { value: 'stb-1' } }); // case matters
+    expect(go).toBeDisabled();
+    fireEvent.change(input, { target: { value: 'STB-1' } });
+    expect(go).toBeEnabled();
+    expect(h.deleteStation).not.toHaveBeenCalled();
+    fireEvent.click(go);
+    await waitFor(() => expect(h.deleteStation).toHaveBeenCalledWith('STB-1', 'STB-1', true));
+    expect(await screen.findByTestId('deleted-notice')).toHaveTextContent('STB-1');
+    expect(screen.getByTestId('deleted-notice')).toHaveTextContent(/agen berhasil dicabut/i);
+  });
+
+  it('Hapus STB: the uninstall checkbox is disabled for an offline STB; Batal sends nothing', async () => {
+    h.getStation.mockResolvedValue({ ...detail(), station: st(1, { status: 'offline' }) });
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Hapus STB' }));
+    let dlg = screen.getByRole('dialog', { name: 'Hapus STB' });
+    expect(within(dlg).getByRole('checkbox', { name: 'Cabut agen dari STB juga' })).toBeDisabled();
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Batal' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(h.deleteStation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Hapus STB' }));
+    dlg = screen.getByRole('dialog', { name: 'Hapus STB' });
+    fireEvent.change(within(dlg).getByRole('textbox', { name: 'Nama STB' }), { target: { value: 'STB-1' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Hapus permanen' }));
+    await waitFor(() => expect(h.deleteStation).toHaveBeenCalledWith('STB-1', 'STB-1', false));
+  });
+
+  it('Hapus STB: a server error keeps the dialog open and shows the message', async () => {
+    h.deleteStation.mockRejectedValue(new ApiError(400, 'confirmation required: type the station name'));
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Hapus STB' }));
+    const dlg = screen.getByRole('dialog', { name: 'Hapus STB' });
+    fireEvent.change(within(dlg).getByRole('textbox', { name: 'Nama STB' }), { target: { value: 'STB-1' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Hapus permanen' }));
+    expect(await within(dlg).findByRole('alert', { name: 'Galat hapus' })).toHaveTextContent('confirmation required');
+    expect(screen.queryByTestId('deleted-notice')).toBeNull();
   });
 
   it('unknown station shows a message', async () => {

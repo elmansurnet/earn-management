@@ -36,12 +36,34 @@ export const resolveTs = (ts: number, now: number, onSeconds?: () => void): numb
 
 /** Connected, authenticated agent sockets by station name. */
 const connected = new Map<string, WebSocket>();
+/** Sockets closed by closeStation: their remaining frames are dropped. */
+const removed = new WeakSet<WebSocket>();
 
 /** Send a JSON message to a connected station. Returns false when it is not connected. */
 export function sendToStation(station: string, msg: object): boolean {
   const ws = connected.get(station);
   if (!ws || ws.readyState !== ws.OPEN) return false;
   ws.send(JSON.stringify(msg));
+  return true;
+}
+
+/** True while an authenticated agent socket for `station` is open. */
+export function isStationConnected(station: string): boolean {
+  const ws = connected.get(station);
+  return !!ws && ws.readyState === ws.OPEN;
+}
+
+/**
+ * Closes the station's agent socket with `code`/`reason` (e.g. 4403 'removed' after a delete).
+ * The socket is unregistered first, so its close emits no `station_disconnected` and nothing it
+ * still sends is stored. Returns false when the station has no socket.
+ */
+export function closeStation(station: string, code: number, reason: string): boolean {
+  const ws = connected.get(station);
+  if (!ws) return false;
+  connected.delete(station);
+  removed.add(ws);
+  ws.close(code, reason);
   return true;
 }
 
@@ -159,6 +181,7 @@ export function attachIngest(
     });
 
     function handle(data: RawData): void {
+      if (removed.has(ws)) return; // station deleted: nothing more from this socket
       if (enrolling) { enrolling.push(data); return; } // replayed once the enrollment is committed
       let msg;
       try {

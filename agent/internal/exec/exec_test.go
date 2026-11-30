@@ -20,6 +20,8 @@ var wantPresets = []string{
 	"wifiid_vouchers", "wifiid_check_vouchers",
 	"bk_diag", "bk_primary", "bk_switch",
 	"net_check", "wifi_qc", "tailscale_status",
+	// Update 2: delete station
+	"agent_uninstall",
 }
 
 func TestPresetKeysExact(t *testing.T) {
@@ -82,7 +84,7 @@ func TestPresetCommands(t *testing.T) {
 	if !Presets["reboot"].Reboot || strings.Contains(Presets["reboot"].Script, "systemctl reboot") {
 		t.Errorf("reboot must be flagged Reboot and not reboot inside its script (result first)")
 	}
-	timeouts := map[string]int{"wifi_qc": 120, "wifiid_renew_ip": 300, "update_agent": 120, "status": 60, "bk_switch": 150, "wifiid_login": 200}
+	timeouts := map[string]int{"wifi_qc": 120, "wifiid_renew_ip": 300, "update_agent": 120, "status": 60, "bk_switch": 150, "wifiid_login": 200, "agent_uninstall": 30}
 	for k, s := range timeouts {
 		if Presets[k].TimeoutS != s {
 			t.Errorf("preset %s timeout %d, want %d", k, Presets[k].TimeoutS, s)
@@ -294,6 +296,123 @@ func TestHandleRebootQueuesResultBeforeReboot(t *testing.T) {
 	got := strings.Join(order, "|")
 	if got != "run|queued|sleep 3s|systemctl reboot" {
 		t.Fatalf("order = %s", got)
+	}
+}
+
+// agent_uninstall: the preset itself only prints; the removal runs AFTER the result was queued,
+// in a detached transient systemd unit (it stops this very agent).
+func TestAgentUninstallPresetFlagged(t *testing.T) {
+	d := Presets["agent_uninstall"]
+	if !d.Uninstall || d.Reboot || d.Update || d.TimeoutS != 30 {
+		t.Fatalf("agent_uninstall def %+v", d)
+	}
+	for _, bad := range []string{"rm ", "systemctl", "systemd-run --"} {
+		if strings.Contains(d.Script, bad) {
+			t.Errorf("agent_uninstall script must not remove anything itself (%q): %q", bad, d.Script)
+		}
+	}
+}
+
+func TestUninstallScriptRemovesOnlyTheAgent(t *testing.T) {
+	s := UninstallScript
+	for _, want := range []string{
+		"systemctl disable --now earnapp-agent.service",
+		"/usr/local/bin/earnapp-agent",
+		"/etc/earnapp-agent.env",
+		"/etc/earnapp-agent",
+		"/var/lib/earnapp-agent",
+		"/etc/systemd/system/earnapp-agent.service",
+		"systemctl daemon-reload",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("uninstall script lacks %q:\n%s", want, s)
+		}
+	}
+	// EarnApp itself is never touched: every "earnapp" in the script is "earnapp-agent".
+	if n, m := strings.Count(s, "earnapp"), strings.Count(s, "earnapp-agent"); n != m {
+		t.Errorf("uninstall script mentions earnapp other than earnapp-agent (%d vs %d):\n%s", n, m, s)
+	}
+	// No globbing, variables or relative paths in rm targets: every rm argument is one of the fixed paths.
+	allowed := map[string]bool{"-f": true, "-rf": true, "--": true, "/usr/local/bin/earnapp-agent": true, "/etc/earnapp-agent.env": true,
+		"/etc/systemd/system/earnapp-agent.service": true, "/etc/earnapp-agent": true, "/var/lib/earnapp-agent": true}
+	for _, line := range strings.Split(s, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || f[0] != "rm" {
+			continue
+		}
+		for _, a := range f[1:] {
+			if !allowed[a] {
+				t.Errorf("rm argument %q not in the fixed list: %q", a, line)
+			}
+		}
+	}
+}
+
+func TestUninstallArgvIsDetachedTransientUnit(t *testing.T) {
+	argv := UninstallArgv()
+	want := []string{"systemd-run", "--no-block", "--collect", "--quiet", "--unit=earnapp-agent-uninstall", "--description=Remove earnapp-agent (EarnApp Management)", "/bin/sh", "-c", UninstallScript}
+	if strings.Join(argv, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("argv\n got %q\nwant %q", argv, want)
+	}
+}
+
+func TestHandleUninstallQueuesResultThenDetaches(t *testing.T) {
+	var order []string
+	var gotArgv []string
+	e := &Executor{
+		Shell: func(ctx context.Context, script string, timeoutS, maxOut int) CmdResult {
+			order = append(order, "run")
+			return CmdResult{ExitCode: 0, Stdout: "bye\n"}
+		},
+		Systemctl: func(ctx context.Context, args ...string) error { order = append(order, "systemctl"); return nil },
+		Sleep:     func(ctx context.Context, d time.Duration) { order = append(order, "sleep "+d.String()) },
+		Detach: func(ctx context.Context, argv []string) error {
+			order = append(order, "detach")
+			gotArgv = argv
+			return nil
+		},
+	}
+	e.Handle(context.Background(), Request{ID: "u1", Kind: "preset", Name: "agent_uninstall", TimeoutS: 30}, func(r CmdResult) {
+		if r.ID != "u1" || r.ExitCode != 0 {
+			t.Errorf("bad result %+v", r)
+		}
+		order = append(order, "queued")
+	})
+	if got := strings.Join(order, "|"); got != "run|queued|sleep 3s|detach" {
+		t.Fatalf("order = %s", got)
+	}
+	if strings.Join(gotArgv, "\x00") != strings.Join(UninstallArgv(), "\x00") {
+		t.Fatalf("argv %q", gotArgv)
+	}
+}
+
+func TestHandleUninstallSkippedOnFailureOrShutdown(t *testing.T) {
+	detached := false
+	e := &Executor{
+		Shell: func(ctx context.Context, script string, timeoutS, maxOut int) CmdResult {
+			return CmdResult{ExitCode: 1}
+		},
+		Sleep:  func(ctx context.Context, d time.Duration) {},
+		Detach: func(ctx context.Context, argv []string) error { detached = true; return nil },
+	}
+	e.Handle(context.Background(), Request{ID: "u", Kind: "preset", Name: "agent_uninstall"}, func(CmdResult) {})
+	if detached {
+		t.Fatal("a failed precheck must not uninstall")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e.Shell = func(ctx context.Context, script string, timeoutS, maxOut int) CmdResult {
+		return CmdResult{ExitCode: 0}
+	}
+	e.Sleep = func(ctx context.Context, d time.Duration) { cancel() }
+	e.Handle(ctx, Request{ID: "u", Kind: "preset", Name: "agent_uninstall"}, func(CmdResult) {})
+	if detached {
+		t.Fatal("agent shutting down during the delay: must not uninstall")
+	}
+	// Other presets never detach.
+	e.Sleep = func(ctx context.Context, d time.Duration) {}
+	e.Handle(context.Background(), Request{ID: "s", Kind: "preset", Name: "status"}, func(CmdResult) {})
+	if detached {
+		t.Fatal("status must not uninstall")
 	}
 }
 

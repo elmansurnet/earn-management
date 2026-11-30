@@ -80,7 +80,7 @@ const (
 	DefaultStatePath   = "/etc/earnapp-agent/state"
 	// MaxFrame is the server's maxPayload.
 	MaxFrame = 1 << 20
-	// AuthBackoff follows close 4401 (bad token), 4400 (invalid hello) and 4000 (replaced).
+	// AuthBackoff follows close 4400 (invalid hello) and 4000 (replaced).
 	AuthBackoff = 30 * time.Second
 	MinBackoff  = time.Second
 	MaxBackoff  = 30 * time.Second
@@ -91,6 +91,10 @@ const (
 	writeTimeout = 10 * time.Second
 	maxCommands  = 16
 )
+
+// RemovedBackoff follows close 4403 (station deleted on the server) and 4401 (token rejected,
+// e.g. a deleted station): retrying sooner cannot succeed and only loads the server.
+const RemovedBackoff = 10 * time.Minute
 
 // uuidEvery: how often `earnapp showid` is re-checked while connected (tests shorten it).
 // Deps.UUIDEvery, when set, overrides it.
@@ -185,8 +189,11 @@ func Run(ctx context.Context, cfg Config, d Deps) error {
 		var delay time.Duration
 		switch code {
 		case 4401:
-			a.logf("link: server rejected the token (close 4401): check the saved station token in %s and TOKEN in /etc/earnapp-agent.env, or allow re-enroll for this station in the web UI; retrying in %s", a.cfg.StatePath, AuthBackoff)
-			delay, attempt = AuthBackoff+jitter(5*time.Second), 0
+			a.logf("link: server rejected the token (close 4401): check the saved station token in %s and TOKEN in /etc/earnapp-agent.env, or allow re-enroll for this station in the web UI (a deleted station is rejected too); retrying in %s (restart earnapp-agent to retry now)", a.cfg.StatePath, RemovedBackoff)
+			delay, attempt = RemovedBackoff+jitter(30*time.Second), 0
+		case 4403:
+			a.logf("link: station %q was removed on the server (close 4403); retrying in %s (uninstall this agent with uninstall.sh if the STB is retired)", a.cfg.Station, RemovedBackoff)
+			delay, attempt = RemovedBackoff+jitter(30*time.Second), 0
 		case 4400:
 			a.logf("link: server rejected the hello (close 4400, invalid station name?); retrying in %s", AuthBackoff)
 			delay, attempt = AuthBackoff+jitter(5*time.Second), 0

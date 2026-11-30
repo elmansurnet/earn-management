@@ -14,6 +14,9 @@ type PresetDef struct {
 	Reboot   bool
 	// Update: run UpdateScriptPath when checkUpdateScript allows it, else Script (instructions).
 	Update bool
+	// Uninstall: after the result was queued and RebootDelay elapsed (and only when Script exited
+	// 0), the Executor starts UninstallArgv: a detached transient unit that removes this agent.
+	Uninstall bool
 }
 
 const (
@@ -76,6 +79,30 @@ var Presets = map[string]PresetDef{
 	"reboot":            {Script: `echo "Reboot dalam 3 detik (setelah hasil ini terkirim)."`, TimeoutS: DefaultTimeoutS, Reboot: true},
 	"restart_tailscale": {Script: "systemctl restart tailscaled && sleep 2 && systemctl is-active tailscaled", TimeoutS: DefaultTimeoutS},
 	"update_agent":      {Script: updateAgentScript, TimeoutS: 120, Update: true},
+	"agent_uninstall":   {Script: agentUninstallScript, TimeoutS: 30, Uninstall: true},
+}
+
+// agentUninstallScript only checks that the removal can be started and says what will happen;
+// the Executor starts UninstallArgv after the result has been queued (see Executor.Handle).
+const agentUninstallScript = `command -v systemd-run >/dev/null 2>&1 || { echo "systemd-run tidak ditemukan: agent tidak dicabut." >&2; exit 1; }
+echo "earnapp-agent akan dihentikan dan dihapus dari STB ini dalam 3 detik (setelah hasil ini terkirim)."
+echo "EarnApp tidak disentuh."`
+
+// UninstallScript removes this agent and nothing else (paths as in agent/install.sh; the same
+// steps as agent/uninstall.sh). It runs in its own transient unit, so stopping earnapp-agent does
+// not kill it. EarnApp is never touched.
+const UninstallScript = `systemctl disable --now earnapp-agent.service || true
+rm -f -- /usr/local/bin/earnapp-agent /etc/earnapp-agent.env /etc/systemd/system/earnapp-agent.service
+rm -rf -- /etc/earnapp-agent /var/lib/earnapp-agent
+systemctl daemon-reload
+systemctl reset-failed earnapp-agent.service 2>/dev/null || true`
+
+// UninstallArgv is the command that starts UninstallScript detached from the agent: a transient
+// systemd service (--no-block: systemd-run returns at once; --collect: the unit is garbage
+// collected even if it fails; a fixed unit name so two requests cannot run it twice at once).
+func UninstallArgv() []string {
+	return []string{"systemd-run", "--no-block", "--collect", "--quiet", "--unit=earnapp-agent-uninstall",
+		"--description=Remove earnapp-agent (EarnApp Management)", "/bin/sh", "-c", UninstallScript}
 }
 
 // shellTimeout: a shell request's timeout clamped to 1..MaxShellTimeoutS (<= 0 means the default).

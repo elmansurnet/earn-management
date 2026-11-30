@@ -300,7 +300,7 @@ func TestEnrolledInvalidTokenIgnored(t *testing.T) {
 	}
 }
 
-func testCloseBackoff(t *testing.T, code int, reason string) {
+func testCloseBackoff(t *testing.T, code int, reason string, atLeast time.Duration) {
 	s := newServer(t)
 	h := newHarness(t, s.url())
 	h.start(t)
@@ -316,8 +316,8 @@ func testCloseBackoff(t *testing.T, code int, reason string) {
 		t.Fatalf("sleeps %v", sl)
 	}
 	for _, d := range sl[:3] {
-		if d < 30*time.Second {
-			t.Fatalf("close %d must back off >= 30s, got %v", code, sl)
+		if d < atLeast {
+			t.Fatalf("close %d must back off >= %v, got %v", code, atLeast, sl)
 		}
 	}
 	if n := s.count.Load(); int(n) > len(sl)+1 {
@@ -325,9 +325,15 @@ func testCloseBackoff(t *testing.T, code int, reason string) {
 	}
 }
 
-func TestClose4401BacksOff30s(t *testing.T) { testCloseBackoff(t, 4401, "unauthorized") }
-func TestClose4000BacksOff30s(t *testing.T) { testCloseBackoff(t, 4000, "replaced") }
-func TestClose4400BacksOff30s(t *testing.T) { testCloseBackoff(t, 4400, "invalid station name") }
+// 4401 (token rejected, e.g. the station was deleted) and 4403 (station removed): 10 minutes.
+func TestClose4401BacksOff10m(t *testing.T) {
+	testCloseBackoff(t, 4401, "unauthorized", 10*time.Minute)
+}
+func TestClose4403BacksOff10m(t *testing.T) { testCloseBackoff(t, 4403, "removed", 10*time.Minute) }
+func TestClose4000BacksOff30s(t *testing.T) { testCloseBackoff(t, 4000, "replaced", 30*time.Second) }
+func TestClose4400BacksOff30s(t *testing.T) {
+	testCloseBackoff(t, 4400, "invalid station name", 30*time.Second)
+}
 
 func TestDialFailureExponentialBackoff(t *testing.T) {
 	h := newHarness(t, "ws://127.0.0.1:1/agent")
