@@ -11,13 +11,24 @@ import type { SettingsService } from './api/settings.js';
 import type { RuntimeState } from './api/overview.js';
 import { loadStationStates } from './api/stationState.js';
 import type { LiveMessage } from './api/types.js';
+import { dayStartTs } from './analytics/dayBoundary.js';
+import { earnedBetween } from './analytics/earnings.js';
 
 /** The server runs on the host; Docker publishes CDP on host loopback only (deploy/docker-compose.yml). */
 export const DEFAULT_CDP_URL = 'http://127.0.0.1:9222';
 
-/** Daily Telegram summary: earnings since local midnight (not the rolling 24 h), online/total. */
-export function dailySummaryData(o: { kpis: { earnedToday: number; online: number; total: number } }): { earnedToday: number; online: number; total: number } {
-  return { earnedToday: Math.round(o.kpis.earnedToday * 100) / 100, online: o.kpis.online, total: o.kpis.total };
+/**
+ * Daily Telegram summary (08:00): earnings of the COMPLETED day, previous day boundary -> latest boundary
+ * (e.g. yesterday 07:15 -> today 07:15), plus online/total. Checkpoints after the latest boundary never count.
+ */
+export function dailySummaryData(
+  db: Database, settings: SettingsService, o: { kpis: { online: number; total: number } }, now: number,
+): { earnedYesterday: number; dayStart: string; online: number; total: number } {
+  const latest = dayStartTs(now, settings.dayStart(), settings.tz());
+  const prev = dayStartTs(latest - 1, settings.dayStart(), settings.tz());
+  const uuids = (db.prepare('SELECT earnapp_uuid u FROM stations WHERE earnapp_uuid IS NOT NULL').all() as { u: string }[]).map((r) => r.u);
+  const earned = earnedBetween(db, uuids, prev, latest);
+  return { earnedYesterday: Math.round(earned * 100) / 100, dayStart: settings.dayStart(), online: o.kpis.online, total: o.kpis.total };
 }
 
 /** Session provider chosen by the `session_provider` setting at every call (hot swap, no restart). */

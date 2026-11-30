@@ -88,7 +88,10 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
     try { live.broadcast({ type: 'overview', data: buildOverview(db, settings, state, Date.now()) }); } catch (e) { log('overview broadcast failed', e); }
   };
 
-  const poller = new Poller(db, new SwitchingProvider(settings), bus, { intervalMs: POLL_MS, graceUntil: startedAt + STARTUP_GRACE_MS });
+  const poller = new Poller(db, new SwitchingProvider(settings), bus, {
+    intervalMs: POLL_MS, graceUntil: startedAt + STARTUP_GRACE_MS,
+    earnWindow: () => ({ ...settings.earnWindow(), tz: settings.tz() }),
+  });
   bus.on('poll', (info) => { state.unmapped = info.unmapped; evaluate(); pushOverview(); });
 
   const here = dirname(fileURLToPath(import.meta.url));
@@ -115,8 +118,9 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
     setInterval(retention, RETENTION_MS),
   ];
   const cancelSummary = scheduleDaily(SUMMARY_HOUR, () => {
-    const o = buildOverview(db, settings, state, Date.now());
-    return alertQueue(() => alerts.dailySummary(dailySummaryData(o)))
+    const now = Date.now();
+    const o = buildOverview(db, settings, state, now);
+    return alertQueue(() => alerts.dailySummary(dailySummaryData(db, settings, o, now)))
       .catch((e) => log('daily summary failed', e));
   });
 

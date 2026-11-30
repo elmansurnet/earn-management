@@ -89,8 +89,9 @@ describe('AlertEngine', () => {
   });
   it('dailySummary', async () => {
     const { e, sent } = mk();
-    await e.dailySummary({ earnedToday: 1.5, online: 40, total: 45 });
+    await e.dailySummary({ earnedYesterday: 1.5, dayStart: '07:15', online: 40, total: 45 });
     expect(sent[0]).toContain('1.5');
+    expect(sent[0]).toContain('Pendapatan kemarin (07:15–07:15)');
     expect(sent[0]).toContain('40');
     expect(sent[0]).toContain('45');
   });
@@ -186,7 +187,7 @@ describe('AlertEngine debounce and grouping', () => {
   it('dailySummary does not throw and retries', async () => {
     const { e, sent, send } = mk();
     send.mockRejectedValueOnce(new Error('x'));
-    await expect(e.dailySummary({ earnedToday: 2, online: 1, total: 3 })).resolves.toBeUndefined();
+    await expect(e.dailySummary({ earnedYesterday: 2, dayStart: '07:15', online: 1, total: 3 })).resolves.toBeUndefined();
     expect(sent).toHaveLength(0);
     await e.flush();
     expect(sent).toHaveLength(1);

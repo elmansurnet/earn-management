@@ -44,7 +44,7 @@ const st = (i: number, extra: Partial<StationRow> = {}): StationRow => ({
 });
 const overview = (stations: StationRow[], attention: Ov['attention'] = []): Ov => ({
   ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0, backupCount: 0 },
-  stations, unmapped: 0, attention, ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [],
+  stations, unmapped: 0, attention, ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [], dayStart: 0, lastEarnUpdate: null, withdrawals: [],
 });
 const setOverview = (o: Ov) => act(() => { h.state.overview = o; h.listeners.forEach((f) => f()); });
 
@@ -63,6 +63,22 @@ beforeEach(() => {
   h.getPresets.mockReset().mockResolvedValue({ labels: LABELS, presets: PRESETS });
   h.state.overview = overview([st(1), st(2), st(3), st(4)]);
   h.state.live = true;
+});
+
+describe('Overview earning info', () => {
+  it('shows "Update terakhir HH:MM" and the withdraw list when present', async () => {
+    const ts = new Date(2026, 11, 1, 9, 5).getTime();
+    h.state.overview = { ...overview([st(1)]), lastEarnUpdate: ts, withdrawals: [{ name: 'STBMANS-001', ts, before: 0.259, after: 0.119 }] };
+    await mount();
+    expect(screen.getByText('Update terakhir 09:05')).toBeInTheDocument();
+    expect(screen.getByText('Withdraw terdeteksi')).toBeInTheDocument();
+    expect(screen.getByText(/STBMANS-001: \$0\.26 → \$0\.12/)).toBeInTheDocument();
+  });
+  it('hides both when there is no data', async () => {
+    await mount();
+    expect(screen.queryByText(/Update terakhir/)).toBeNull();
+    expect(screen.queryByText('Withdraw terdeteksi')).toBeNull();
+  });
 });
 
 describe('Overview destructive actions', () => {

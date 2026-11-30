@@ -35,3 +35,6 @@ export const fmtTime = (ts: number): string => new Date(ts).toLocaleString('id-I
 export const LINK_LABEL: Record<LinkMode, string> = {
   primary: 'Utama', backup_wifi: 'Backup Wi-Fi', failover: 'Failover', tether: 'Tethering USB', wired: 'Kabel', unknown: '-',
 };
+
+/** Local HH:MM (24 h) of an epoch-ms timestamp. */
+export const fmtHHMM = (ts: number): string => { const d = new Date(ts); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };

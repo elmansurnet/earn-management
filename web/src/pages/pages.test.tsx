@@ -54,7 +54,7 @@ const st = (i: number, extra: Partial<StationRow> = {}): StationRow => ({
 });
 const overview = (stations: StationRow[], extra: Partial<Ov> = {}): Ov => ({
   ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0, backupCount: 0 },
-  stations, unmapped: 0, attention: [], ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [], ...extra,
+  stations, unmapped: 0, attention: [], ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [], dayStart: 0, lastEarnUpdate: null, withdrawals: [], ...extra,
 });
 
 async function* lines(ls: CommandLine[]): AsyncGenerator<CommandLine> { for (const l of ls) yield l; }
@@ -250,7 +250,7 @@ describe('Commands', () => {
 describe('Settings', () => {
   const view = (extra: Partial<SettingsView> = {}): SettingsView => ({
     session_provider: 'chrome-cdp', cdp_url: 'http://127.0.0.1:9222', cookie_set: false, telegram_token_set: false, telegram_chat_id: null,
-    enroll_token_set: false, idle_threshold_min: 90, notify_backup_wifi: true, auto_repair_global: false, auto_repair_kill_switch: false, auto_repair_groups: [],
+    enroll_token_set: false, idle_cycles: 3, day_start: '07:15', tz: 'Asia/Jakarta', earn_window_start_min: 20, earn_window_end_min: 30, notify_backup_wifi: true, auto_repair_global: false, auto_repair_kill_switch: false, auto_repair_groups: [],
     stations: [{ name: 'STB-1', auto_repair: false, group_name: null }, { name: 'STB-2', auto_repair: true, group_name: null }], ...extra,
   });
   const mount = () => act(async () => { render(<Settings />); });
@@ -384,11 +384,36 @@ describe('Settings', () => {
     expect(screen.getByRole('checkbox', { name: 'Kill switch' })).not.toBeChecked();
   });
 
-  it('invalid idle threshold shows an inline error and is not sent', async () => {
+  it('shows the new day/cycle/window fields and no "Ambang idle"', async () => {
     await mount();
-    fireEvent.change(screen.getByLabelText('Ambang idle (menit)'), { target: { value: '2.5' } });
+    expect(screen.getByLabelText('Siklus idle')).toHaveValue(3);
+    expect(screen.getByLabelText('Batas hari (HH:MM)')).toHaveValue('07:15');
+    expect(screen.getByLabelText('Zona waktu')).toHaveValue('Asia/Jakarta');
+    expect(screen.getByLabelText('Jendela checkpoint: menit mulai')).toHaveValue(20);
+    expect(screen.getByLabelText('Jendela checkpoint: menit akhir')).toHaveValue(30);
+    expect(screen.queryByLabelText(/Ambang idle/)).toBeNull();
+  });
+
+  it('sends only the changed new fields', async () => {
+    h.putSettings.mockResolvedValue(view({ idle_cycles: 5, day_start: '06:00' }));
+    await mount();
+    fireEvent.change(screen.getByLabelText('Siklus idle'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('Batas hari (HH:MM)'), { target: { value: '06:00' } });
     fireEvent.click(screen.getByRole('button', { name: 'Simpan' }));
-    expect(screen.getByRole('alert')).toHaveTextContent(/ambang idle/i);
+    await waitFor(() => expect(h.putSettings).toHaveBeenCalledWith({ idle_cycles: 5, day_start: '06:00' }));
+  });
+
+  it.each([
+    ['Siklus idle', '2.5', /siklus idle/i],
+    ['Siklus idle', '25', /siklus idle/i],
+    ['Batas hari (HH:MM)', '7:5', /batas hari/i],
+    ['Zona waktu', 'Mars/X', /zona waktu/i],
+    ['Jendela checkpoint: menit mulai', '40', /jendela checkpoint/i],
+  ])('invalid %s=%s shows an inline error and is not sent', async (label, value, re) => {
+    await mount();
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Simpan' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(re);
     expect(h.putSettings).not.toHaveBeenCalled();
   });
 

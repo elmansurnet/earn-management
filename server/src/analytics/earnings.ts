@@ -1,29 +1,12 @@
 import type { Database } from 'better-sqlite3';
+import { minuteOfHourInTz } from './dayBoundary.js';
+import type { Delta } from './ipStats.js';
 
 export const HOUR_MS = 3_600_000;
 export const RETAIN_CHECKPOINT_MS = 35 * 24 * HOUR_MS;
 
 export interface EarnWindow { startMin: number; endMin: number; tz: string }
 export interface EarnDevice { uuid: string; earned: number; earned_total: number }
-
-const DEFAULT_TZ = 'Asia/Jakarta';
-const fmtCache = new Map<string, Intl.DateTimeFormat>();
-
-/** Minute-of-hour (0-59) of `ts` in the given IANA timezone. */
-export function minuteInTz(ts: number, tz: string): number {
-  let f = fmtCache.get(tz);
-  if (!f) {
-    try {
-      f = new Intl.DateTimeFormat('en-US', { timeZone: tz, minute: 'numeric', hourCycle: 'h23' });
-    } catch {
-      // Invalid tz must never throw inside the poll transaction: fall back to the default zone.
-      f = fmtCache.get(DEFAULT_TZ) ?? new Intl.DateTimeFormat('en-US', { timeZone: DEFAULT_TZ, minute: 'numeric', hourCycle: 'h23' });
-      fmtCache.set(DEFAULT_TZ, f);
-    }
-    fmtCache.set(tz, f);
-  }
-  return Number(f.format(new Date(ts)));
-}
 
 export function hourOf(ts: number): number {
   return Math.floor(ts / HOUR_MS) * HOUR_MS;
@@ -41,7 +24,7 @@ export function recordEarnings(db: Database, devices: EarnDevice[], ts: number, 
     'INSERT INTO earn_withdrawals(uuid, ts, earned_before, earned_after, earned_total) VALUES (?,?,?,?,?)');
   const insC = db.prepare(
     'INSERT OR IGNORE INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)');
-  const min = minuteInTz(ts, win.tz);
+  const min = minuteOfHourInTz(ts, win.tz);
   const inWindow = min >= win.startMin && min <= win.endMin;
   const hour = hourOf(ts);
   for (const d of devices) {
@@ -56,4 +39,72 @@ export function recordEarnings(db: Database, devices: EarnDevice[], ts: number, 
 export function lastCheckpointTs(db: Database): number | null {
   const r = db.prepare('SELECT MAX(ts) t FROM earn_checkpoints').get() as { t: number | null };
   return r.t ?? null;
+}
+
+type Cp = { ts: number; earned_total: number };
+
+/** Latest checkpoint ts < boundary, or the device's earliest checkpoint when none precedes it. */
+function baselineOf(db: Database, uuid: string, boundary: number): Cp | undefined {
+  return (db.prepare('SELECT ts, earned_total FROM earn_checkpoints WHERE uuid = ? AND ts < ? AND earned_total IS NOT NULL ORDER BY hour_ts DESC LIMIT 1').get(uuid, boundary)
+    ?? db.prepare('SELECT ts, earned_total FROM earn_checkpoints WHERE uuid = ? AND earned_total IS NOT NULL ORDER BY hour_ts ASC LIMIT 1').get(uuid)) as Cp | undefined;
+}
+
+/** Latest checkpoint with ts < before (or the newest overall when `before` is omitted). */
+function latestOf(db: Database, uuid: string, before?: number): Cp | undefined {
+  return (before === undefined
+    ? db.prepare('SELECT ts, earned_total FROM earn_checkpoints WHERE uuid = ? AND earned_total IS NOT NULL ORDER BY hour_ts DESC LIMIT 1').get(uuid)
+    : db.prepare('SELECT ts, earned_total FROM earn_checkpoints WHERE uuid = ? AND ts < ? AND earned_total IS NOT NULL ORDER BY hour_ts DESC LIMIT 1').get(uuid, before)) as Cp | undefined;
+}
+
+/** Earning since `fromTs`: newest total minus the baseline checkpoint (see baselineOf). Withdrawals never count (earned_total only grows). */
+export function earnedSince(db: Database, uuids: string[], fromTs: number): number {
+  let sum = 0;
+  for (const u of uuids) {
+    const last = latestOf(db, u);
+    const base = baselineOf(db, u, fromTs);
+    if (last && base) sum += Math.max(0, last.earned_total - base.earned_total);
+  }
+  return sum;
+}
+
+/** Earning of the completed range: total at the last checkpoint before `toTs` minus the baseline for `fromTs`. */
+export function earnedBetween(db: Database, uuids: string[], fromTs: number, toTs: number): number {
+  let sum = 0;
+  for (const u of uuids) {
+    const end = latestOf(db, u, toTs);
+    const base = baselineOf(db, u, fromTs);
+    if (end && base) sum += Math.max(0, end.earned_total - base.earned_total);
+  }
+  return sum;
+}
+
+/** Snapshots from before `earned_total` existed (idx_earn_snapshots_ts); only same-kind pairs are compared. */
+export const LEGACY_SNAPSHOT_SQL = 'SELECT uuid, ts, earned FROM earn_snapshots WHERE ts >= ? AND earned_total IS NULL';
+
+/** Positive increases between consecutive checkpoints per device since `sinceTs`, plus legacy snapshot pairs lacking `earned_total`. */
+export function hourlyDeltas(db: Database, sinceTs: number): Delta[] {
+  const out: Delta[] = [];
+  const cps = db.prepare('SELECT uuid, ts, earned_total t FROM earn_checkpoints WHERE ts >= ? AND earned_total IS NOT NULL ORDER BY uuid, hour_ts').all(sinceTs) as
+    { uuid: string; ts: number; t: number }[];
+  for (let i = 1; i < cps.length; i++) {
+    const a = cps[i - 1]!, b = cps[i]!;
+    if (a.uuid !== b.uuid) continue;
+    const d = b.t - a.t;
+    if (d > 0) out.push({ uuid: b.uuid, from: a.ts, to: b.ts, delta: d });
+  }
+  const snaps = db.prepare(LEGACY_SNAPSHOT_SQL).all(sinceTs) as { uuid: string; ts: number; earned: number | null }[];
+  snaps.sort((a, b) => (a.uuid < b.uuid ? -1 : a.uuid > b.uuid ? 1 : a.ts - b.ts));
+  for (let i = 1; i < snaps.length; i++) {
+    const a = snaps[i - 1]!, b = snaps[i]!;
+    if (a.uuid !== b.uuid || a.earned == null || b.earned == null) continue;
+    const d = b.earned - a.earned;
+    if (d > 0) out.push({ uuid: b.uuid, from: a.ts, to: b.ts, delta: d });
+  }
+  return out;
+}
+
+export function recentWithdrawals(db: Database, sinceTs: number): { name: string; ts: number; before: number; after: number }[] {
+  return db.prepare(`SELECT s.name name, w.ts ts, w.earned_before before, w.earned_after after FROM earn_withdrawals w
+    JOIN stations s ON s.earnapp_uuid = w.uuid WHERE w.ts >= ? ORDER BY w.ts DESC LIMIT 200`).all(sinceTs) as
+    { name: string; ts: number; before: number; after: number }[];
 }

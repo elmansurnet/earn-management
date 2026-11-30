@@ -102,8 +102,8 @@ export class AlertEngine {
     }
   }
 
-  async dailySummary(d: { earnedToday: number; online: number; total: number }): Promise<void> {
-    this.summaries.push(`Ringkasan harian: pendapatan hari ini ${d.earnedToday}, ${d.online} dari ${d.total} STB online.`);
+  async dailySummary(d: { earnedYesterday: number; dayStart: string; online: number; total: number }): Promise<void> {
+    this.summaries.push(`Ringkasan harian: Pendapatan kemarin (${d.dayStart}–${d.dayStart}) ${d.earnedYesterday}, ${d.online} dari ${d.total} STB online.`);
     await this.flush();
   }
 

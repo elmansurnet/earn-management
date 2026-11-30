@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { openDb } from '../src/db/index.js';
-import { recordEarnings, hourOf, lastCheckpointTs, minuteInTz, HOUR_MS } from '../src/analytics/earnings.js';
+import { recordEarnings, hourOf, lastCheckpointTs, HOUR_MS, earnedSince, earnedBetween, hourlyDeltas, recentWithdrawals } from '../src/analytics/earnings.js';
+import { minuteOfHourInTz as minuteInTz } from '../src/analytics/dayBoundary.js';
 
 const win = { startMin: 20, endMin: 30, tz: 'Asia/Jakarta' };
 // Jakarta = UTC+7, so UTC minute == local minute
@@ -82,5 +83,64 @@ describe('migration 008 on existing v7 db', () => {
     raw2.exec(readFileSync(join(dir, files[7]), 'utf8'));
     expect((raw2.prepare("SELECT value v FROM settings WHERE key='idle_cycles'").get() as any).v).toBe('3');
     raw2.close();
+  });
+});
+
+describe('checkpoint-based earnings', () => {
+  const H = HOUR_MS;
+  const cp = (db: any, uuid: string, ts: number, earned: number, total: number) =>
+    db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)').run(uuid, hourOf(ts), ts, earned, total);
+  const T0 = Date.UTC(2026, 10, 27, 0, 25);
+
+  it('earnedSince uses earned_total delta so a withdraw does not hide earning', () => {
+    const db = openDb(':memory:');
+    cp(db, 'u1', T0, 0.259, 0.543);
+    cp(db, 'u1', T0 + H, 0.119, 0.953); // withdraw + earning in one hour
+    expect(earnedSince(db, ['u1'], T0 + 30 * 60_000)).toBeCloseTo(0.41, 6);
+  });
+
+  it('device without a baseline before the boundary uses its earliest checkpoint (not lifetime)', () => {
+    const db = openDb(':memory:');
+    cp(db, 'u1', T0 + H, 1, 100);
+    cp(db, 'u1', T0 + 2 * H, 1.2, 100.2);
+    expect(earnedSince(db, ['u1'], T0)).toBeCloseTo(0.2, 6);
+    expect(earnedSince(db, ['nobody'], T0)).toBe(0);
+  });
+
+  it('earnedSince sums devices; baseline is the last checkpoint before the boundary', () => {
+    const db = openDb(':memory:');
+    cp(db, 'a', T0, 0, 10); cp(db, 'a', T0 + H, 0, 11); cp(db, 'a', T0 + 2 * H, 0, 13);
+    cp(db, 'b', T0, 0, 5); cp(db, 'b', T0 + 2 * H, 0, 6);
+    expect(earnedSince(db, ['a', 'b'], T0 + H + 1)).toBeCloseTo(3, 6);
+  });
+
+  it('earnedBetween ignores checkpoints after toTs and handles a withdraw inside the range', () => {
+    const db = openDb(':memory:');
+    cp(db, 'u1', T0, 0.5, 10);
+    cp(db, 'u1', T0 + H, 0.0, 10.5); // withdraw: earned dropped, total up
+    cp(db, 'u1', T0 + 2 * H, 0.3, 10.8);
+    cp(db, 'u1', T0 + 3 * H, 0.9, 11.4); // after toTs
+    expect(earnedBetween(db, ['u1'], T0 + 1, T0 + 2 * H + 1)).toBeCloseTo(0.8, 6);
+  });
+
+  it('hourlyDeltas: consecutive checkpoints, positive only; legacy pairs only without earned_total', () => {
+    const db = openDb(':memory:');
+    cp(db, 'u1', T0, 0, 1); cp(db, 'u1', T0 + H, 0, 1.5); cp(db, 'u1', T0 + 2 * H, 0, 1.5);
+    const sn = db.prepare('INSERT INTO earn_snapshots(uuid, ts, earned, earned_total) VALUES (?,?,?,?)');
+    sn.run('old', T0, 1, null); sn.run('old', T0 + 1000, 1.25, null);
+    sn.run('mix', T0, 1, null); sn.run('mix', T0 + 1000, 2, 7);
+    const d = hourlyDeltas(db, T0 - 1);
+    expect(d).toContainEqual({ uuid: 'u1', from: T0, to: T0 + H, delta: 0.5 });
+    expect(d.filter((x) => x.uuid === 'u1')).toHaveLength(1);
+    expect(d).toContainEqual({ uuid: 'old', from: T0, to: T0 + 1000, delta: 0.25 });
+    expect(d.find((x) => x.uuid === 'mix')).toBeUndefined();
+  });
+
+  it('recentWithdrawals lists mapped station names', () => {
+    const db = openDb(':memory:');
+    db.prepare("INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES ('STB-1','u1','h')").run();
+    db.prepare('INSERT INTO earn_withdrawals(uuid, ts, earned_before, earned_after, earned_total) VALUES (?,?,?,?,?)').run('u1', T0, 0.259, 0.119, 0.953);
+    expect(recentWithdrawals(db, T0 - 1)).toEqual([{ name: 'STB-1', ts: T0, before: 0.259, after: 0.119 }]);
+    expect(recentWithdrawals(db, T0 + 1)).toEqual([]);
   });
 });

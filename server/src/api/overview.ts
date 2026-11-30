@@ -1,5 +1,7 @@
 import type { Database } from 'better-sqlite3';
-import { attributeEarnings, findSharedIps, type Delta, type IpSpan } from '../analytics/ipStats.js';
+import { attributeEarnings, findSharedIps, type IpSpan } from '../analytics/ipStats.js';
+import { dayStartTs } from '../analytics/dayBoundary.js';
+import { earnedSince, hourlyDeltas, lastCheckpointTs, recentWithdrawals, LEGACY_SNAPSHOT_SQL } from '../analytics/earnings.js';
 import type { Outcome } from '../repair/ladder.js';
 import type { SettingsService } from './settings.js';
 import { loadStationStates, type StationState } from './stationState.js';
@@ -17,25 +19,9 @@ export interface RuntimeState {
   repair: Map<string, Outcome>;
 }
 
-type Snap = { uuid: string; ts: number; earned: number | null };
+/** Legacy snapshot query (pre earned_total rows); kept exported for the index-usage test. */
+export const OVERVIEW_SNAPSHOT_SQL = LEGACY_SNAPSHOT_SQL;
 
-/** Consecutive positive `earned` increases per device (drops, e.g. after a payout, are ignored). */
-function deltas(snaps: Snap[]): Delta[] {
-  const out: Delta[] = [];
-  for (let i = 1; i < snaps.length; i++) {
-    const a = snaps[i - 1]!, b = snaps[i]!;
-    if (a.uuid !== b.uuid || a.earned == null || b.earned == null) continue;
-    const d = b.earned - a.earned;
-    if (d > 0) out.push({ uuid: b.uuid, from: a.ts, to: b.ts, delta: d });
-  }
-  return out;
-}
-
-/** Snapshots of the last 7 days (idx_earn_snapshots_ts); sorted per device in JS, so SQLite never scans the whole PK. */
-export const OVERVIEW_SNAPSHOT_SQL = 'SELECT uuid, ts, earned FROM earn_snapshots WHERE ts >= ?';
-const byUuidTs = (a: Snap, b: Snap) => (a.uuid < b.uuid ? -1 : a.uuid > b.uuid ? 1 : a.ts - b.ts);
-
-const localMidnight = (now: number) => { const d = new Date(now); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const round = (n: number) => Math.round(n * 1e6) / 1e6;
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 
@@ -81,15 +67,16 @@ export function buildOverview(db: Database, settings: SettingsService, state: Ru
   const session = settings.session();
   const states = loadStationStates(db, now, settings.idleThresholdMs(), session.status === 'valid');
 
-  const snaps = (db.prepare(OVERVIEW_SNAPSHOT_SQL).all(now - 7 * DAY) as Snap[]).sort(byUuidTs);
-  const all = deltas(snaps);
+  const dayStart = dayStartTs(now, settings.dayStart(), settings.tz());
+  const all = hourlyDeltas(db, now - 7 * DAY);
   const earned24h = new Map<string, number>();
-  let earnedToday = 0;
-  const midnight = localMidnight(now);
-  for (const d of all) {
-    if (d.from >= now - DAY) earned24h.set(d.uuid, (earned24h.get(d.uuid) ?? 0) + d.delta);
-    if (d.from >= midnight) earnedToday += d.delta;
+  const uuids: string[] = [];
+  for (const s of states) {
+    if (!s.uuid) continue;
+    uuids.push(s.uuid);
+    earned24h.set(s.uuid, earnedSince(db, [s.uuid], now - DAY));
   }
+  const earnedToday = earnedSince(db, uuids, dayStart);
 
   const spans = db.prepare(`SELECT s.earnapp_uuid u, h.ip, h.from_ts f, h.to_ts t FROM ip_history h JOIN stations s ON s.id = h.station_id
     WHERE s.earnapp_uuid IS NOT NULL AND (h.to_ts IS NULL OR h.to_ts >= ?) ORDER BY h.from_ts`).all(now - 7 * DAY) as { u: string; ip: string; f: number; t: number | null }[];
@@ -145,6 +132,9 @@ export function buildOverview(db: Database, settings: SettingsService, state: Ru
     sharedIps,
     session,
     warnings,
+    dayStart,
+    lastEarnUpdate: lastCheckpointTs(db),
+    withdrawals: recentWithdrawals(db, now - 7 * DAY),
   };
 }
 
@@ -156,10 +146,7 @@ export function buildStationDetail(db: Database, settings: SettingsService, stat
   const states = loadStationStates(db, now, settings.idleThresholdMs(), settings.session().status === 'valid');
   const me = states.find((s) => s.name === name)!;
   const earned24h = new Map<string, number>();
-  if (me.uuid) {
-    const mine = db.prepare('SELECT uuid, ts, earned FROM earn_snapshots WHERE uuid = ? AND ts >= ? ORDER BY ts').all(me.uuid, now - 2 * DAY) as Snap[];
-    for (const d of deltas(mine)) if (d.from >= now - DAY) earned24h.set(d.uuid, (earned24h.get(d.uuid) ?? 0) + d.delta);
-  }
+  if (me.uuid) earned24h.set(me.uuid, earnedSince(db, [me.uuid], now - DAY));
   const online = states.filter((s) => s.status !== 'offline');
   const shared = new Set([...findSharedIps(online.map((s) => ({ station: s.name, ip: s.last?.public_ip ?? null })))].flatMap(([, st]) => [...st]));
   const station = rows([me], earned24h, shared, loadLinks(db, [me], now))[0]!;
