@@ -47,8 +47,10 @@ export function setStationUuid(db: Database, stationId: number, uuid: string | n
     close();
     openRow();
     db.prepare('UPDATE stations SET earnapp_uuid = ? WHERE id = ?').run(uuid, stationId);
-    db.prepare('INSERT INTO events(station_id, ts, kind, detail) VALUES (?,?,?,?)').run(stationId, ts, 'uuid_changed', `${row.u ?? '-'}→${uuid}`);
-    writeAudit(db, { action: 'station_uuid_changed', detail: { stationId, from: row.u, to: uuid } });
+    if (row.u) { // a first mapping (previously unmapped) is not a "change": no event/audit noise
+      db.prepare('INSERT INTO events(station_id, ts, kind, detail) VALUES (?,?,?,?)').run(stationId, ts, 'uuid_changed', `${row.u}→${uuid}`);
+      writeAudit(db, { action: 'station_uuid_changed', detail: { stationId, from: row.u, to: uuid } });
+    }
     return true;
   })();
 }

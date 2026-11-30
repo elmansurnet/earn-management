@@ -126,8 +126,9 @@ export function attachIngest(
         setStationUuid(db, now.id, h.earnapp_uuid, Date.now());
         return now.id;
       }
-      const id = Number(insStation.run(h.station, h.earnapp_uuid, sha256(issued)).lastInsertRowid);
-      setStationUuid(db, id, h.earnapp_uuid, Date.now()); // same uuid: just opens the first history row
+      // Insert unmapped; setStationUuid maps it (guarded against another station's uuid) + opens history.
+      const id = Number(insStation.run(h.station, null, sha256(issued)).lastInsertRowid);
+      setStationUuid(db, id, h.earnapp_uuid, Date.now());
       return id;
     });
     return { issued, commit: () => commit() };
