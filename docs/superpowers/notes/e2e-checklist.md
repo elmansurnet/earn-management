@@ -105,9 +105,36 @@ Di Windows sebagian uji `internal/exec` di-skip (PTY, process group, kepemilikan
 2. `bash agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --dry-run`: rencana per host tercetak, token tampil `***`, tidak ada yang disalin/dijalankan di STB.
 3. Cek arsitektur tiap STB (`uname -m`: `aarch64` -> biner arm64 bawaan; `armv7l` -> `--binary dist/earnapp-agent-linux-armv7`).
 4. Jalankan tanpa `--dry-run` ke 1 host dulu, lalu sisanya (`--jobs` kecil); tabel akhir semua OK, STB muncul di dashboard.
-5. `--reinstall` ke host yang sama: biner diperbarui, token per-STB dipertahankan (tidak ada enroll ulang di Audit); agen di-restart otomatis oleh `install.sh` (tanpa reboot) dan log host mencetak `earnapp-agent version now running: 0.2.1` (`journalctl -u earnapp-agent` menunjukkan `earnapp-agent 0.2.1 starting`).
+5. `--reinstall` ke host yang sama: biner diperbarui, token per-STB dipertahankan (tidak ada enroll ulang di Audit); agen di-restart otomatis oleh `install.sh` (tanpa reboot) dan log host mencetak `earnapp-agent version now running: 0.3.0` (`journalctl -u earnapp-agent` menunjukkan `earnapp-agent 0.3.0 starting`).
 
-## 15. Penutup
+## 15. Update 2: earning per jam, batas hari, idle per siklus
+1. Setelah deploy, tunggu 2 checkpoint per jam: kartu "pendapatan hari ini" dan `earned24h` per STB naik dari 0; Detail STB menampilkan "Update terakhir HH:MM" (checkpoint terbaru, jendela menit 20-30 WIB).
+2. Pengaturan: "Siklus idle" (3), "Batas hari (HH:MM)" (07:15), "Zona waktu" (Asia/Jakarta), jendela checkpoint 20/30 tampil dengan nilai bawaan. Nilai tidak valid (`7:5`, `Mars/X`, siklus 25, mulai >= akhir) ditolak dengan pesan; nilai valid tersimpan dan terbaca ulang setelah muat ulang.
+3. Idle: STB yang earning-nya tidak naik N jam berurutan menjadi `idle` setelah N+1 checkpoint. STB dengan kurang dari N+1 checkpoint tidak pernah idle.
+4. Withdraw (bila ada akun yang withdraw): Ikhtisar menampilkan "Withdraw terdeteksi" 7 hari sebagai info, pendapatan tidak negatif.
+5. Ringkasan Telegram pukul 08.00 berjudul "Pendapatan kemarin (07:15-07:15)" dan angkanya hari yang sudah selesai (cocokkan dengan dashboard EarnApp).
+6. Pergantian hari 07:15 WIB: "pendapatan hari ini" kembali mulai dari ~0 sesudah 07:15.
+
+## 16. uuid baru (instal ulang EarnApp)
+1. Di STB uji: instal ulang EarnApp (uuid baru lewat `earnapp showid`); dalam beberapa menit Detail STB menampilkan uuid baru tanpa enroll ulang; Audit mencatat `station_uuid_changed`; riwayat uuid menyimpan uuid lama.
+2. Earning STB tetap berkesinambungan (jumlah selisih kedua uuid); uuid lama di dashboard EarnApp menjadi "tidak terpetakan" tanpa alert Telegram.
+3. Konflik: pada uji, arahkan uuid STB B ke uuid milik STB A; laporan ditolak, Audit mencatat `station_uuid_conflict`, uuid A tidak berubah.
+
+## 17. Mode perawatan
+1. Detail STB: pilih menit (15-720, bawaan 60), klik **Perawatan**; badge "Perawatan" muncul di tabel dan Detail; Audit `maintenance_start`.
+2. Matikan jaringan STB itu: tidak ada alert Telegram dan tidak ada perbaikan otomatis selama perawatan.
+3. Klik **Akhiri perawatan** (Audit `maintenance_end`) saat STB masih mati: alert/perbaikan berjalan seperti kejadian baru.
+4. Menit di luar 15-720 ditolak.
+5. Batasan: status "ditahan" (suppressed) tidak disimpan saat server restart; `maintenance_until` tersimpan, tetapi episode yang sedang berjalan dievaluasi ulang setelah restart.
+
+## 18. Hapus STB dan cabut agen
+1. STB uji online: Detail STB -> **Hapus STB**; tombol hapus nonaktif sampai nama diketik persis; dialog menawarkan Perawatan 60 menit.
+2. Centang **Cabut agen dari STB juga**: STB hilang dari dashboard; di STB layanan `earnapp-agent` tiada, `/usr/local/bin/earnapp-agent`, `/etc/earnapp-agent*`, `/var/lib/earnapp-agent` terhapus, EarnApp masih berjalan.
+3. Tanpa centang: STB hilang dari dashboard, agen masih jalan; log agen `close 4403`, mencoba lagi tiap 10 menit (bukan membanjiri); Audit tetap memuat riwayat STB itu.
+4. `sudo bash uninstall.sh --dry-run` mencetak rencana tanpa mengubah apa pun; `--yes` mencabut. `install-fleet.sh --hosts hosts.txt --uninstall --dry-run`, lalu tanpa `--dry-run`, mencabut massal.
+5. Batasan diketahui: sesi terminal break-glass yang sudah terbuka tidak ditutup oleh penghapusan; preset `agent_uninstall` juga bisa dijalankan dari halaman Perintah tanpa menghapus STB dari dashboard.
+
+## 19. Penutup
 - Jalankan `npx vitest run --pool=forks` di `server/` (termasuk `test/e2e-go.test.ts`: agen Go sungguhan vs server, butuh Go), `go test ./...` di `agent/`, `npx vitest run` di `web/`: semua hijau. Di mesin dengan RAM kecil jalankan per berkas uji.
 - Biner rilis: `bash agent/build.sh` (arm64 + armv7, tanpa kode palsu, mencetak sha256); bandingkan dengan `docs/RELEASE-CHECKSUMS.txt`.
 - Pastikan tidak ada secret (cookie, token Telegram, token enroll) di log server.
