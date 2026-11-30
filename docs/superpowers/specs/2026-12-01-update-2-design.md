@@ -107,7 +107,7 @@ Tanpa `npm audit fix --force` buta; paket tanpa perbaikan dicatat, bukan dipaksa
 
 1. Tabel baru: `earn_checkpoints`, `earn_withdrawals`, `station_uuid_history`; kolom `stations.maintenance_until`.
 2. Withdraw tampil sebagai daftar info 7 hari di Ikhtisar (`overview.withdrawals`), bukan pendapatan negatif.
-3. Ringkasan Telegram tetap dijadwalkan 08.00 waktu server (`SUMMARY_HOUR`) dan memuat earning "sejak <day_start>"; tidak ada jadwal baru.
+3. Ringkasan Telegram tetap dijadwalkan 08.00 waktu server (`SUMMARY_HOUR`; VPS sudah Asia/Jakarta) tetapi melaporkan **hari yang sudah selesai** (batas hari sebelumnya → batas hari terbaru, mis. kemarin 07:15 → hari ini 07:15 WIB), bukan "sejak batas hari": pada 08.00 hari baru baru berumur ~45 menit sehingga angkanya menyesatkan. Label: "Pendapatan kemarin (07:15–07:15)". Dihitung dengan `earnedBetween`: total checkpoint terakhir sebelum batas terbaru − total checkpoint terakhir sebelum batas sebelumnya.
 4. Perangkat tanpa baseline sebelum batas hari memakai checkpoint paling awalnya (bisa mengecilkan hari pertama sebuah perangkat baru).
 5. Jendela checkpoint dihitung di zona `tz` (menit-jam, aman untuk zona offset 30 menit).
 6. Wording UI Indonesia: "Perawatan", "Withdraw terdeteksi", "Update terakhir HH:MM", "Siklus idle", "Hapus STB".
