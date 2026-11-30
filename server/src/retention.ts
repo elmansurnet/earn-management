@@ -42,5 +42,6 @@ export function rollupAndPrune(db: Database, now: number): void {
     db.prepare('DELETE FROM link_history WHERE to_ts IS NOT NULL AND to_ts < ?').run(longCutoff);
     db.prepare('DELETE FROM earn_snapshots WHERE ts < ?').run(longCutoff);
     db.prepare('DELETE FROM earn_checkpoints WHERE hour_ts < ?').run(now - RETAIN_CHECKPOINT_MS);
+    db.prepare('DELETE FROM earn_withdrawals WHERE ts < ?').run(now - RETAIN_CHECKPOINT_MS);
   })();
 }

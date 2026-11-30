@@ -6,13 +6,20 @@ export const RETAIN_CHECKPOINT_MS = 35 * 24 * HOUR_MS;
 export interface EarnWindow { startMin: number; endMin: number; tz: string }
 export interface EarnDevice { uuid: string; earned: number; earned_total: number }
 
+const DEFAULT_TZ = 'Asia/Jakarta';
 const fmtCache = new Map<string, Intl.DateTimeFormat>();
 
 /** Minute-of-hour (0-59) of `ts` in the given IANA timezone. */
 export function minuteInTz(ts: number, tz: string): number {
   let f = fmtCache.get(tz);
   if (!f) {
-    f = new Intl.DateTimeFormat('en-US', { timeZone: tz, minute: 'numeric', hourCycle: 'h23' });
+    try {
+      f = new Intl.DateTimeFormat('en-US', { timeZone: tz, minute: 'numeric', hourCycle: 'h23' });
+    } catch {
+      // Invalid tz must never throw inside the poll transaction: fall back to the default zone.
+      f = fmtCache.get(DEFAULT_TZ) ?? new Intl.DateTimeFormat('en-US', { timeZone: DEFAULT_TZ, minute: 'numeric', hourCycle: 'h23' });
+      fmtCache.set(DEFAULT_TZ, f);
+    }
     fmtCache.set(tz, f);
   }
   return Number(f.format(new Date(ts)));

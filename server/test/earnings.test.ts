@@ -30,6 +30,13 @@ describe('recordEarnings', () => {
     expect(lastCheckpointTs(db)).toBe(at(3, 25));
   });
 
+  it('invalid tz falls back to Asia/Jakarta instead of throwing', () => {
+    expect(minuteInTz(at(3, 25), 'Not/AZone')).toBe(25);
+    const db = openDb(':memory:');
+    expect(() => recordEarnings(db, d(1, 5), at(3, 25), { ...win, tz: 'Not/AZone' })).not.toThrow();
+    expect(db.prepare('SELECT COUNT(*) n FROM earn_checkpoints').get()).toEqual({ n: 1 });
+  });
+
   it('lastCheckpointTs is null when empty', () => {
     expect(lastCheckpointTs(openDb(':memory:'))).toBeNull();
   });
