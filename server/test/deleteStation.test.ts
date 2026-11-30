@@ -243,6 +243,37 @@ describe('DELETE /api/stations/:name', () => {
     expect(idOf(db, 'stb-a')).toBeUndefined();
   });
 
+  it('U6 fix: emits station_deleted (id, name) after the delete, and an open browser terminal of that station is closed', async () => {
+    const { app, db, deps, port, agent } = await setup();
+    const a = await agent('stb-a', null);
+    const id = idOf(db, 'stb-a')!;
+    const events: [number, string, boolean][] = [];
+    deps.bus.on('station_deleted', (sid, name) => events.push([sid, name, !!idOf(db, name)]));
+    const { cookie, csrf } = await login(app);
+    const term = new WebSocket(`ws://127.0.0.1:${port}/terminal/stb-a`, { headers: { cookie } });
+    const frames: string[] = [];
+    term.on('message', (d, bin) => { if (!bin) frames.push(d.toString()); });
+    await new Promise<void>((res, rej) => { term.once('open', () => res()); term.once('error', rej); });
+    await waitFor(() => a.received.some((m) => m.t === 'pty_open'), 3000, 'pty_open at the agent');
+    const closed = new Promise<{ code: number; reason: string }>((res) => term.once('close', (code, reason) => res({ code, reason: reason.toString() })));
+    expect((await del(app, 'stb-a', { cookie, 'x-csrf-token': csrf }, { confirm: 'stb-a' })).statusCode).toBe(200);
+    expect(events).toEqual([[id, 'stb-a', false]]); // emitted once, after the row is gone
+    expect(await closed).toEqual({ code: 1011, reason: 'station removed' });
+    expect(frames.at(-1)).toBe('STB dihapus');
+  });
+
+  it('U6 fix: an invalid station name is a 404 without an audit entry; rejected audits carry the valid name only', async () => {
+    const { app, db } = await setup();
+    const { cookie, csrf } = await login(app);
+    const h = { cookie, 'x-csrf-token': csrf };
+    const long = 'x'.repeat(65);
+    expect((await del(app, long, h, { confirm: long })).statusCode).toBe(404);
+    expect((await del(app, 'bad%20name', h, { confirm: 'x' })).statusCode).toBe(404);
+    expect(audits(db, 'station_delete_rejected')).toEqual([]);
+    expect((await del(app, 'stb-z', h, { confirm: 'nope' })).statusCode).toBe(400);
+    expect(audits(db, 'station_delete_rejected')).toEqual([{ station: 'stb-z', reason: 'confirmation required' }]);
+  });
+
   it('closeStation returns false for a station without a socket', () => {
     expect(closeStation('nobody-here', 4403, 'removed')).toBe(false);
   });

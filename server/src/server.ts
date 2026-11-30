@@ -79,6 +79,7 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
     log: (m) => log(m),
   });
   tracker = new StatusTracker({ db, settings, alerts, repair, live, state, audit, startedAt, log: (m) => log(m) });
+  bus.on('station_deleted', (_id, name) => { tracker?.forget(name); repair.forget(name); });
   // Backup Wi-Fi is informational: notification only (setting-controlled), never an outage or a repair.
   // Link state is always tracked; notify_backup_wifi only gates sending (inside AlertEngine).
   bus.on('link_mode', (_id, _from, to, ssid, station) => { alerts.reportLink(station, to, ssid); });

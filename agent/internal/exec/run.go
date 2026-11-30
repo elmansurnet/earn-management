@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	osexec "os/exec"
 	"strings"
@@ -193,6 +194,8 @@ type Executor struct {
 	// Detach starts argv without waiting for what it starts (default runDetached; tests inject a
 	// recorder so the uninstall is never executed).
 	Detach func(ctx context.Context, argv []string) error
+	// Log reports failures that happen after the result was sent (default log.Printf).
+	Log func(format string, args ...any)
 }
 
 // runDetached runs argv (systemd-run --no-block returns as soon as the unit is queued). It is
@@ -291,7 +294,13 @@ func (e *Executor) Handle(ctx context.Context, r Request, emit func(CmdResult)) 
 		if detach == nil {
 			detach = runDetached
 		}
-		_ = detach(ctx, UninstallArgv())
+		if err := detach(ctx, UninstallArgv()); err != nil {
+			logf := e.Log
+			if logf == nil {
+				logf = log.Printf
+			}
+			logf("exec: agent_uninstall: could not start the removal unit: %v", err)
+		}
 		return
 	}
 	systemctl := e.Systemctl

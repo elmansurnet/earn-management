@@ -19,7 +19,7 @@ import { CommandStore } from '../commands/store.js';
 import { PRESET_LABELS, PRESETS, presetDanger } from '../commands/presets.js';
 import { openBreakGlass, type PtyStream } from '../commands/breakglass.js';
 import type { StationSend } from '../commands/terminal.js';
-import { REENROLL, closeStation, isStationConnected } from '../ingest/ws.js';
+import { REENROLL, STATION_RE, closeStation, isStationConnected } from '../ingest/ws.js';
 import { stationUuids } from '../earnapp/uuidHistory.js';
 import { SettingsError, type SettingsService } from './settings.js';
 import { buildOverview, buildStationDetail, type RuntimeState } from './overview.js';
@@ -247,6 +247,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   // high-danger agent_uninstall preset, which is only ever dispatched to this one station.
   api.delete<{ Params: { name: string } }>('/stations/:name', async (req, reply) => {
     const name = req.params.name;
+    if (!STATION_RE.test(name)) return reply.code(404).send({ error: 'unknown station' }); // never a valid row; not audited
     const b = DeleteStationBody.safeParse(req.body ?? {});
     if (!b.success || b.data.confirm !== name) {
       audit({ action: 'station_delete_rejected', detail: { station: name, reason: 'confirmation required' } });
@@ -261,6 +262,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const uuids = stationUuids(deps.db, row.id);
     deleteStation(row.id, { action: 'station_delete', detail: { station: name, agentUninstall, uuids } });
     deps.state.repair.delete(name);
+    deps.bus.emit('station_deleted', row.id, name); // tracker/repair forget it; its terminals close
     agents.close(name, 4403, 'removed'); // after the delete: the old token no longer authenticates (4401)
     return { deleted: true, agentUninstall };
   });

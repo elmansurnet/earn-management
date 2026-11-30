@@ -158,6 +158,18 @@ export class StatusTracker {
     } catch (e) { this.log(`status tracking: seeding from open outages failed: ${(e as Error).message}`); }
   }
 
+  /** A deleted station (bus `station_deleted`): drop its status, suppressed episode and repair outcome. */
+  forget(name: string): void {
+    this.prev.delete(name);
+    this.suppressed.delete(name);
+    this.d.state.repair.delete(name);
+  }
+
+  /** True while the tracker holds state for `name` (tests). */
+  tracks(name: string): boolean {
+    return this.prev.has(name) || this.suppressed.has(name);
+  }
+
   private inGrace(now: number): boolean {
     return this.d.startedAt !== undefined && now - this.d.startedAt < STARTUP_GRACE_MS;
   }
@@ -170,6 +182,9 @@ export class StatusTracker {
     const fresh = session.status === 'valid';
     const pending: Promise<void>[] = [];
     const states = loadStationStates(this.d.db, now, this.d.settings.idleCycles(), fresh);
+    // Stations that no longer exist (deleted) are forgotten, never alerted or repaired.
+    const known = new Set(states.map((s) => s.name));
+    for (const name of new Set([...this.prev.keys(), ...this.suppressed])) if (!known.has(name)) this.forget(name);
     // Phase 1: record every transition of this evaluation first, so massOutage() (consulted by
     // RepairController.onDisconnected) sees the complete picture of a simultaneous outage.
     const changes: { name: string; from: Status | null; to: Status; cause?: Cause }[] = [];

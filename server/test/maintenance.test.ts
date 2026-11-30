@@ -3,7 +3,7 @@ import { authenticator } from 'otplib';
 import type { FastifyInstance } from 'fastify';
 import { openDb } from '../src/db/index.js';
 import { Bus } from '../src/bus.js';
-import { buildApp, type AppDeps } from '../src/api/routes.js';
+import { buildApp, STATION_CHILD_TABLES, type AppDeps } from '../src/api/routes.js';
 import { SettingsService } from '../src/api/settings.js';
 import { LiveHub } from '../src/api/live.js';
 import { SessionStore } from '../src/auth/session.js';
@@ -163,6 +163,45 @@ describe('StatusTracker during maintenance', () => {
     t.advance(15_000); t.sample(false); await t.tracker.evaluate();
     expect(t.report).toHaveBeenCalledTimes(1);
     expect(t.onDisconnected).toHaveBeenCalledTimes(1);
+  });
+
+  const dropStation = (db: ReturnType<typeof openDb>) => {
+    for (const t of STATION_CHILD_TABLES) db.prepare(`DELETE FROM ${t} WHERE station_id=1`).run();
+    db.prepare('DELETE FROM stations WHERE id=1').run();
+  };
+
+  it('U6 fix: a station deleted while bad in maintenance gets no alert and no repair; tracker forgets it on its own', async () => {
+    const t = mk();
+    t.sample(true); await t.tracker.evaluate();
+    t.setMaint(t.now() + 3_600_000);
+    t.advance(15_000); t.sample(false); await t.tracker.evaluate();
+    expect(t.tracker.tracks('s1')).toBe(true);
+    dropStation(t.db); // deleted without the station_deleted signal: evaluate must not treat it as "maintenance ended"
+    t.advance(15_000); await t.tracker.evaluate();
+    t.advance(15_000); await t.tracker.evaluate();
+    expect(t.report).not.toHaveBeenCalled();
+    expect(t.onDisconnected).not.toHaveBeenCalled();
+    expect(t.tracker.tracks('s1')).toBe(false);
+  });
+
+  it('U6 fix: forget(name) (station_deleted) drops prev, suppressed and the repair outcome at once', async () => {
+    const t = mk();
+    const state = { unmapped: 0, repair: new Map([['s1', 'held' as const]]) };
+    const tracker = new StatusTracker({
+      db: t.db, settings: t.settings, alerts: { report: t.report, sessionExpired: vi.fn() }, repair: { onDisconnected: t.onDisconnected, onRecovered: t.onRecovered },
+      live: { broadcast: t.broadcast }, state, now: t.now,
+    });
+    t.sample(true); await tracker.evaluate();
+    t.setMaint(t.now() + 3_600_000);
+    t.advance(15_000); t.sample(false); await tracker.evaluate();
+    expect(tracker.tracks('s1')).toBe(true);
+    tracker.forget('s1');
+    expect(tracker.tracks('s1')).toBe(false);
+    expect(state.repair.has('s1')).toBe(false);
+    dropStation(t.db);
+    t.advance(15_000); await tracker.evaluate();
+    expect(t.report).not.toHaveBeenCalled();
+    expect(t.onDisconnected).not.toHaveBeenCalled();
   });
 
   it('DELETE (maintenance_until cleared) while still bad fires alert + repair exactly once', async () => {

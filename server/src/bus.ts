@@ -13,6 +13,8 @@ export interface BusEvents {
   link_mode: [stationId: number, from: LinkMode | null, to: LinkMode, ssid: string | null, station: string];
   station_connected: [stationId: number];
   station_disconnected: [stationId: number];
+  /** The station row and its data were deleted (DELETE /api/stations/:name); in-memory state must forget it. */
+  station_deleted: [stationId: number, station: string];
   poll: [info: { ts: number; mapped: number; unmapped: number; unmappedTitles: string[] }];
 }
 

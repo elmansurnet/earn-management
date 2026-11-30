@@ -2,6 +2,8 @@ package exec
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"sort"
@@ -383,6 +385,20 @@ func TestHandleUninstallQueuesResultThenDetaches(t *testing.T) {
 	}
 	if strings.Join(gotArgv, "\x00") != strings.Join(UninstallArgv(), "\x00") {
 		t.Fatalf("argv %q", gotArgv)
+	}
+}
+
+func TestHandleUninstallLogsDetachError(t *testing.T) {
+	var logged []string
+	e := &Executor{
+		Shell:  func(ctx context.Context, script string, timeoutS, maxOut int) CmdResult { return CmdResult{} },
+		Sleep:  func(ctx context.Context, d time.Duration) {},
+		Detach: func(ctx context.Context, argv []string) error { return errors.New("unit exists") },
+		Log:    func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) },
+	}
+	e.Handle(context.Background(), Request{ID: "u", Kind: "preset", Name: "agent_uninstall"}, func(CmdResult) {})
+	if len(logged) != 1 || !strings.Contains(logged[0], "unit exists") || !strings.Contains(logged[0], "agent_uninstall") {
+		t.Fatalf("logged %q", logged)
 	}
 }
 

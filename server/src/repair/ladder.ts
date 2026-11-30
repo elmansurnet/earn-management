@@ -101,6 +101,14 @@ export class RepairController {
     }
   }
 
+  /** A deleted station: stop any ladder in progress and drop its attempt budget / exhausted marker. */
+  forget(station: string): void {
+    this.onRecovered(station);
+    try {
+      this.o.db.prepare('DELETE FROM settings WHERE key IN (?, ?)').run(this.key(station), `repair_exhausted_notified:${station}`);
+    } catch (e) { this.log(`repair: forget failed for ${station}: ${(e as Error).message}`); }
+  }
+
   onRecovered(station: string): void {
     const a = this.active.get(station);
     if (a) { a.cancelled = true; a.ac.abort(); a.wake(); }
