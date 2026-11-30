@@ -2,7 +2,11 @@ import type { Database } from 'better-sqlite3';
 import type { Bus } from '../bus.js';
 import { loadStationStates } from '../api/stationState.js';
 import { recordTransition } from '../analytics/outages.js';
+import { recordEarnings, type EarnWindow } from '../analytics/earnings.js';
 import { SessionExpiredError, type SessionProvider } from './session.js';
+
+/** Default until the settings are wired (U2). */
+const DEFAULT_EARN_WINDOW: EarnWindow = { startMin: 20, endMin: 30, tz: 'Asia/Jakarta' };
 
 export class Poller {
   private timer: NodeJS.Timeout | null = null;
@@ -13,7 +17,7 @@ export class Poller {
     private provider: SessionProvider,
     private bus: Bus,
     /** graceUntil: before this time offline is not recorded (server just started, agents reconnecting). */
-    private opts: { intervalMs: number; graceUntil?: number },
+    private opts: { intervalMs: number; graceUntil?: number; earnWindow?: () => EarnWindow },
     private now: () => number = Date.now,
     private log: (msg: string, err: unknown) => void = (m, e) => console.error(m, e instanceof Error ? e.message : e),
   ) {}
@@ -60,14 +64,22 @@ export class Poller {
       (this.db.prepare('SELECT earnapp_uuid u FROM stations WHERE earnapp_uuid IS NOT NULL').all() as { u: string }[]).map((r) => r.u),
     );
     const ins = this.db.prepare(
-      'INSERT OR REPLACE INTO earn_snapshots(uuid, ts, earned, uptime_ms, ips_json) VALUES (?,?,?,?,?)');
+      'INSERT OR REPLACE INTO earn_snapshots(uuid, ts, earned, earned_total, uptime_ms, ips_json) VALUES (?,?,?,?,?,?)');
     const unmappedTitles: string[] = [];
+    const earnDevices: { uuid: string; earned: number; earned_total: number }[] = [];
     let n = 0;
     this.db.transaction(() => {
+      // Withdraw detection reads the previous snapshot, so it runs before this poll's rows are written.
+      const win = this.opts.earnWindow?.() ?? DEFAULT_EARN_WINDOW;
       for (const d of devices) {
         if (!mapped.has(d.uuid)) { unmappedTitles.push(d.title); continue; }
-        ins.run(d.uuid, ts, d.earned, d.uptime, JSON.stringify(d.ips));
+        earnDevices.push({ uuid: d.uuid, earned: d.earned, earned_total: d.earned_total });
         n++;
+      }
+      recordEarnings(this.db, earnDevices, ts, win);
+      for (const d of devices) {
+        if (!mapped.has(d.uuid)) continue;
+        ins.run(d.uuid, ts, d.earned, d.earned_total, d.uptime, JSON.stringify(d.ips));
       }
       this.setStatus('valid', ts);
     })();

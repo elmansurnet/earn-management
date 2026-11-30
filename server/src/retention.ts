@@ -1,4 +1,5 @@
 import type { Database } from 'better-sqlite3';
+import { RETAIN_CHECKPOINT_MS } from './analytics/earnings.js';
 
 const HOUR_MS = 3_600_000;
 export const RAW_KEEP_MS = 7 * 24 * HOUR_MS;
@@ -40,5 +41,6 @@ export function rollupAndPrune(db: Database, now: number): void {
     db.prepare('DELETE FROM commands WHERE ts < ?').run(longCutoff);
     db.prepare('DELETE FROM link_history WHERE to_ts IS NOT NULL AND to_ts < ?').run(longCutoff);
     db.prepare('DELETE FROM earn_snapshots WHERE ts < ?').run(longCutoff);
+    db.prepare('DELETE FROM earn_checkpoints WHERE hour_ts < ?').run(now - RETAIN_CHECKPOINT_MS);
   })();
 }

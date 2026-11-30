@@ -18,6 +18,12 @@ beforeEach(() => {
 });
 
 describe('Poller', () => {
+  it('stores earned_total in snapshots', async () => {
+    const p = new Poller(db, prov(async () => [dev(3)]), bus, { intervalMs: 1000 }, () => 5000);
+    await p.pollOnce();
+    expect((db.prepare("SELECT earned_total t FROM earn_snapshots WHERE uuid='u3'").get() as any).t).toBe(3);
+  });
+
   it('snapshots only mapped devices and reports unmapped', async () => {
     const devices = Array.from({ length: 56 }, (_, i) => dev(i));
     const p = new Poller(db, prov(async () => devices), bus, { intervalMs: 1000 }, () => 5000);
