@@ -13,7 +13,7 @@ const PILL: Record<Status, string> = { earning: 'ok', idle: 'idle', disconnected
 
 const MAINT_MINUTES = [15, 30, 60, 120, 240, 480, 720];
 
-const range =(xs: number[], unit: string) => (xs.length ? `${Math.round(Math.min(...xs))}–${Math.round(Math.max(...xs))}${unit}` : '—');
+const range = (xs: number[], unit: string) => (xs.length ? `${Math.round(Math.min(...xs))}–${Math.round(Math.max(...xs))}${unit}` : '—');
 
 const UNINSTALL_LABEL: Record<AgentUninstall, string> = {
   ok: 'agen berhasil dicabut dari STB',

@@ -72,7 +72,7 @@ export type AgentUninstall = 'ok' | 'failed' | 'skipped_offline' | 'not_requeste
 /** Permanent delete; `confirm` is the name the owner typed (the server answers 400 unless it equals `name`). */
 export const deleteStation = (name: string, confirm: string, uninstallAgent: boolean) =>
   api<{ deleted: true; agentUninstall: AgentUninstall }>('DELETE', `/api/stations/${encodeURIComponent(name)}`, { confirm, uninstall_agent: uninstallAgent });
-export const logout =() => api<void>('POST', '/api/logout');
+export const logout = () => api<void>('POST', '/api/logout');
 export const getStation = (name: string) => api<StationDetail>('GET', `/api/stations/${encodeURIComponent(name)}`);
 export const getSettings = () => api<SettingsView>('GET', '/api/settings');
 export const putSettings = (patch: SettingsPatch) => api<SettingsView>('PUT', '/api/settings', patch);
