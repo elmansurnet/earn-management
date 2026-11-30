@@ -181,6 +181,27 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return { ok: true };
   });
 
+  const MaintenanceBody = z.object({ minutes: z.number().int().min(15).max(720).optional() }).strict();
+
+  // Per-station maintenance: alerts + auto repair are suppressed until `maintenance_until`.
+  api.post<{ Params: { name: string } }>('/stations/:name/maintenance', async (req, reply) => {
+    const b = MaintenanceBody.safeParse(req.body ?? {});
+    if (!b.success) return bad(reply, b.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
+    const minutes = b.data.minutes ?? 60;
+    const until = now() + minutes * 60_000;
+    const r = deps.db.prepare('UPDATE stations SET maintenance_until=? WHERE name=?').run(until, req.params.name);
+    if (r.changes === 0) return reply.code(404).send({ error: 'unknown station' });
+    audit({ action: 'maintenance_start', detail: { station: req.params.name, minutes, until } });
+    return { maintenanceUntil: until };
+  });
+
+  api.delete<{ Params: { name: string } }>('/stations/:name/maintenance', async (req, reply) => {
+    const r = deps.db.prepare('UPDATE stations SET maintenance_until=NULL WHERE name=?').run(req.params.name);
+    if (r.changes === 0) return reply.code(404).send({ error: 'unknown station' });
+    audit({ action: 'maintenance_end', detail: { station: req.params.name } });
+    return reply.code(204).send();
+  });
+
   api.get('/presets', async () => ({ labels: PRESET_LABELS, presets: PRESETS }));
 
   api.post('/commands', async (req, reply) => {

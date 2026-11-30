@@ -64,7 +64,11 @@ export const getCommands = (limit: number, before?: number) =>
 export const getCommand = (id: string) => api<CommandDetail>('GET', `/api/commands/${encodeURIComponent(id)}`);
 /** Lets the shared enroll token enroll this STB once more (agent reinstall); its current token stops working. */
 export const reenroll = (name: string) => api<{ ok: true }>('POST', `/api/stations/${encodeURIComponent(name)}/reenroll`);
-export const logout = () => api<void>('POST', '/api/logout');
+/** Per-station maintenance: alerts and auto repair are paused for `minutes` (15-720, default 60). */
+export const startMaintenance = (name: string, minutes?: number) =>
+  api<{ maintenanceUntil: number }>('POST', `/api/stations/${encodeURIComponent(name)}/maintenance`, minutes === undefined ? {} : { minutes });
+export const endMaintenance = (name: string) => api<void>('DELETE', `/api/stations/${encodeURIComponent(name)}/maintenance`);
+export const logout =() => api<void>('POST', '/api/logout');
 export const getStation = (name: string) => api<StationDetail>('GET', `/api/stations/${encodeURIComponent(name)}`);
 export const getSettings = () => api<SettingsView>('GET', '/api/settings');
 export const putSettings = (patch: SettingsPatch) => api<SettingsView>('PUT', '/api/settings', patch);

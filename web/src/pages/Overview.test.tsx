@@ -40,7 +40,7 @@ const LABELS = Object.fromEntries(PRESETS.map((p) => [p.name, p.label]));
 
 const st = (i: number, extra: Partial<StationRow> = {}): StationRow => ({
   name: `STBMANS-${String(i).padStart(3, '0')}`, status: 'earning', cpuPct: 5, tempC: 40, uptimeS: 100, earnappUptimeMs: 1000,
-  localIp: `192.168.1.${i}`, publicIp: `1.1.1.${i}`, earned24h: 0, sharedIp: false, autoRepair: true, linkMode: 'primary', linkSsid: null, linkSince: null, ...extra,
+  localIp: `192.168.1.${i}`, publicIp: `1.1.1.${i}`, earned24h: 0, sharedIp: false, autoRepair: true, maintenanceUntil: null, linkMode: 'primary', linkSsid: null, linkSince: null, ...extra,
 });
 const overview = (stations: StationRow[], attention: Ov['attention'] = []): Ov => ({
   ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0, backupCount: 0 },

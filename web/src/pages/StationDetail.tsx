@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ApiError, getPresets, getStation, reenroll, repair, streamCommands } from '../api';
+import { ApiError, endMaintenance, getPresets, getStation, reenroll, repair, startMaintenance, streamCommands } from '../api';
 import { Sparkline } from '../components/Sparkline';
 import { TerminalView } from '../components/TerminalView';
 import { ConfirmBulk } from '../components/ConfirmBulk';
@@ -10,7 +10,9 @@ import type { PresetInfo, StationDetail as Detail, Status } from '../types';
 
 const PILL: Record<Status, string> = { earning: 'ok', idle: 'idle', disconnected: 'bad', offline: 'off' };
 
-const range = (xs: number[], unit: string) => (xs.length ? `${Math.round(Math.min(...xs))}–${Math.round(Math.max(...xs))}${unit}` : '—');
+const MAINT_MINUTES = [15, 30, 60, 120, 240, 480, 720];
+
+const range =(xs: number[], unit: string) => (xs.length ? `${Math.round(Math.min(...xs))}–${Math.round(Math.max(...xs))}${unit}` : '—');
 
 export function StationDetail({ name }: { name: string }) {
   const [d, setD] = useState<Detail | null>(null);
@@ -21,6 +23,7 @@ export function StationDetail({ name }: { name: string }) {
   const [presets, setPresets] = useState<PresetInfo[]>([]);
   const [repairArmed, setRepairArmed] = useState(false);
   const [reenrollArmed, setReenrollArmed] = useState(false);
+  const [minutes, setMinutes] = useState('60');
 
   const load = useCallback(() => {
     getStation(name).then((x) => { setD(x); setError(null); }).catch((e) => {
@@ -62,6 +65,15 @@ export function StationDetail({ name }: { name: string }) {
     try { await reenroll(name); setNotice(`Enroll ulang diizinkan untuk ${name}: pasang ulang agent dengan enroll token`); } catch (e) { setNotice(e instanceof ApiError ? e.message : 'Gagal mengizinkan enroll ulang'); }
   };
 
+  const toggleMaintenance = async () => {
+    setNotice(null);
+    try {
+      if (d?.station.maintenanceUntil) { await endMaintenance(name); setNotice(`Perawatan ${name} diakhiri`); }
+      else { await startMaintenance(name, Number(minutes)); setNotice(`Mode perawatan aktif untuk ${name} (${minutes} menit)`); }
+      load();
+    } catch (e) { setNotice(e instanceof ApiError ? e.message : 'Gagal mengubah mode perawatan'); }
+  };
+
   if (error) return <div className="ea"><div className="banner">{error}</div></div>;
   if (!d) return <div className="ea"><div className="mut">Memuat data…</div></div>;
 
@@ -79,12 +91,23 @@ export function StationDetail({ name }: { name: string }) {
         <div className="meta"><span className={`pill ${PILL[s.status]}`}>{STATUS_LABEL[s.status]}{s.cause ? ` · ${CAUSE_LABEL[s.cause]}` : ''}</span></div>
       </div>
       {notice && <div className="banner">{notice}</div>}
+      {s.maintenanceUntil && <div className="banner" data-testid="maint-notice">Perawatan sampai {fmtTime(s.maintenanceUntil)}: alert Telegram dan perbaikan otomatis dijeda.</div>}
       <div className="acts-row">
         <button className="btn pri" onClick={clickRepair} onBlur={() => setRepairArmed(false)}>{repairArmed ? 'Klik lagi: STB sehat, tetap perbaiki?' : 'Perbaiki sekarang'}</button>
         <button className="btn" onClick={() => void runPreset('restart_earnapp')}>Restart EarnApp</button>
         <button className="btn dng" onClick={() => setRebootOpen(true)}>Reboot</button>
         <button className="btn" onClick={() => setTerm((t) => (t === 'station' ? 'none' : 'station'))}>Terminal</button>
         <button className="btn dng" onClick={() => setTerm((t) => (t === 'breakglass' ? 'none' : 'breakglass'))}>SSH darurat</button>
+        {s.maintenanceUntil
+          ? <button className="btn" onClick={() => void toggleMaintenance()}>Akhiri perawatan</button>
+          : (
+            <>
+              <button className="btn" onClick={() => void toggleMaintenance()}>Perawatan</button>
+              <select aria-label="Menit perawatan" value={minutes} onChange={(e) => setMinutes(e.target.value)}>
+                {MAINT_MINUTES.map((m) => <option key={m} value={m}>{m} menit</option>)}
+              </select>
+            </>
+          )}
         <button className="btn" onClick={() => void clickReenroll()} onBlur={() => setReenrollArmed(false)}>{reenrollArmed ? 'Klik lagi untuk izinkan enroll ulang' : 'Izinkan enroll ulang'}</button>
       </div>
       {restartNote && <div className="preset-desc caution" data-testid="restart-warning">{restartNote}</div>}

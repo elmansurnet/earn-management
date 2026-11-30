@@ -55,7 +55,7 @@ function rows(states: StationState[], earned24h: Map<string, number>, shared: Se
       localIp: s.last?.local_ip ?? null, publicIp: s.last?.public_ip ?? null,
       earned24h: round(s.uuid ? earned24h.get(s.uuid) ?? 0 : 0),
       sharedIp: shared.has(s.name),
-      autoRepair: s.autoRepair,
+      autoRepair: s.autoRepair, maintenanceUntil: s.maintenanceUntil,
       linkMode: link?.mode ?? 'unknown', linkSsid: link?.ssid ?? null, linkSince: link?.since ?? null,
     };
     if ((s.status === 'disconnected' || s.status === 'offline') && s.openOutage?.cause) row.cause = s.openOutage.cause;

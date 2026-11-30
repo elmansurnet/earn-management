@@ -41,6 +41,8 @@ export interface StationRow {
   sharedIp: boolean;
   cause?: Cause;
   autoRepair: boolean;
+  /** End of the maintenance window (epoch ms) while active, else null. */
+  maintenanceUntil: number | null;
   group?: string;
   /** Network mode derived from the agent's `link`; `unknown` when absent or older than 5 minutes. */
   linkMode: LinkMode;

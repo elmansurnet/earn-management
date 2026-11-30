@@ -23,6 +23,8 @@ export interface StationState {
   /** Outage start to use when opening an outage now (offline: last sample + 60 s). */
   fromTs: number;
   openOutage: { from: number; cause: Cause | null } | null;
+  /** End of the maintenance window (epoch ms) while it is still in the future, else null. */
+  maintenanceUntil: number | null;
 }
 
 /**
@@ -43,8 +45,8 @@ export function dashEvidence(sn: { ts: number; uptime_ms: number | null }[], las
  * stale dashboard data is not used for the "uptime 0 twice" rule.
  */
 export function loadStationStates(db: Database, now: number, idleCycles: number, fresh: boolean): StationState[] {
-  const stations = db.prepare('SELECT id, name, earnapp_uuid u, group_name g, auto_repair a FROM stations ORDER BY name').all() as
-    { id: number; name: string; u: string | null; g: string | null; a: number }[];
+  const stations = db.prepare('SELECT id, name, earnapp_uuid u, group_name g, auto_repair a, maintenance_until m FROM stations ORDER BY name').all() as
+    { id: number; name: string; u: string | null; g: string | null; a: number; m: number | null }[];
   const samples = db.prepare('SELECT ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active FROM samples WHERE station_id=? ORDER BY ts DESC LIMIT 2');
   // Bounded: only the latest snapshots are needed (uptime evidence for `disconnected`).
   const snaps = db.prepare('SELECT ts, uptime_ms FROM earn_snapshots WHERE uuid=? AND ts >= ? ORDER BY ts DESC LIMIT 2');
@@ -68,6 +70,7 @@ export function loadStationStates(db: Database, now: number, idleCycles: number,
       uptimeResets: !!last && !!prev && last.uptime_s != null && prev.uptime_s != null && last.uptime_s < prev.uptime_s,
       fromTs: status === 'offline' && last ? Math.min(now, last.ts + OFFLINE_AFTER_MS) : now,
       openOutage: o ? { from: o.f, cause: o.c } : null,
+      maintenanceUntil: st.m != null && st.m > now ? st.m : null,
     };
   });
 }

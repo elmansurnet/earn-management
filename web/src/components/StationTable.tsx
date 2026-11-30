@@ -95,7 +95,7 @@ export function StationTable({ stations, selected, toggle, setMany }: PickProps)
               <tr key={s.name} data-testid={`row-${s.name}`} data-selected={String(sel)} className={`${bad ? 'bad ' : ''}${sel ? 'sel' : ''}`}>
                 <td><input type="checkbox" aria-label={`Pilih ${s.name}`} checked={sel} onChange={() => toggle(s.name)} /></td>
                 <td><Link to={`/stations/${encodeURIComponent(s.name)}`}><b>{s.name}</b></Link></td>
-                <td><span className={`pill ${PILL[s.status]}`}>{STATUS_LABEL[s.status]}{s.cause && bad ? ` · ${CAUSE_LABEL[s.cause]}` : ''}</span></td>
+                <td><span className={`pill ${PILL[s.status]}`}>{STATUS_LABEL[s.status]}{s.cause && bad ? ` · ${CAUSE_LABEL[s.cause]}` : ''}</span>{s.maintenanceUntil ? <span className="pill idle" data-testid={`maint-${s.name}`} title={`Perawatan sampai ${new Date(s.maintenanceUntil).toLocaleTimeString('id-ID')}`}> Perawatan</span> : null}</td>
                 <td data-testid={`link-${s.name}`}><LinkBadge mode={s.linkMode} ssid={s.linkSsid} /></td>
                 <td className={off ? 'mut' : ''}>{s.cpuPct === null ? '—' : `${Math.round(s.cpuPct)}%`}</td>
                 <td className={s.tempC === null ? 'mut' : s.tempC > 70 ? 'hot' : s.tempC > HOT_C ? 'warm' : ''}>{s.tempC === null ? '—' : `${Math.round(s.tempC)}°`}</td>

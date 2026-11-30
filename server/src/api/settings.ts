@@ -104,8 +104,15 @@ export class SettingsService {
     } catch { return []; }
   }
 
-  /** Auto repair is on for a station when enabled globally, for its group, or for the station itself. */
+  /** True while the station's `maintenance_until` lies in the future. */
+  inMaintenance(station: string, now = Date.now()): boolean {
+    const r = this.db.prepare('SELECT maintenance_until m FROM stations WHERE name=?').get(station) as { m: number | null } | undefined;
+    return r?.m != null && r.m > now;
+  }
+
+  /** Auto repair is on for a station when enabled globally, for its group, or for the station itself; never during maintenance. */
   isAutoRepair(station: string): boolean {
+    if (this.inMaintenance(station)) return false;
     if (this.bool('auto_repair_global')) return true;
     const r = this.db.prepare('SELECT auto_repair a, group_name g FROM stations WHERE name=?').get(station) as { a: number; g: string | null } | undefined;
     if (!r) return false;

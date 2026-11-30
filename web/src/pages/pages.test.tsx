@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
   getCommands: vi.fn(),
   getCommand: vi.fn(),
   reenroll: vi.fn(),
+  startMaintenance: vi.fn(),
+  endMaintenance: vi.fn(),
 }));
 
 vi.mock('../store', () => ({ useOverview: () => h.state }));
@@ -26,7 +28,7 @@ vi.mock('../api', () => {
   return {
     ApiError, LOGOUT_EVENT: 'earnapp:logout', login: h.login, logout: h.logout, getStation: h.getStation, getSettings: h.getSettings,
     putSettings: h.putSettings, getAudit: h.getAudit, getPresets: h.getPresets, repair: h.repair, streamCommands: h.streamCommands,
-    getCommands: h.getCommands, getCommand: h.getCommand, reenroll: h.reenroll,
+    getCommands: h.getCommands, getCommand: h.getCommand, reenroll: h.reenroll, startMaintenance: h.startMaintenance, endMaintenance: h.endMaintenance,
   };
 });
 vi.mock('../components/TerminalView', () => ({ TerminalView: ({ url }: { url: string }) => <div data-testid="terminal" data-url={url} /> }));
@@ -50,7 +52,7 @@ const LABELS = Object.fromEntries(PRESETS.map((p) => [p.name, p.label]));
 
 const st = (i: number, extra: Partial<StationRow> = {}): StationRow => ({
   name: `STB-${i}`, status: 'earning', cpuPct: 5, tempC: 40, uptimeS: 100, earnappUptimeMs: 1000,
-  localIp: `192.168.1.${i}`, publicIp: `1.1.1.${i}`, earned24h: 0, sharedIp: false, autoRepair: false, linkMode: 'primary', linkSsid: null, linkSince: null, ...extra,
+  localIp: `192.168.1.${i}`, publicIp: `1.1.1.${i}`, earned24h: 0, sharedIp: false, autoRepair: false, maintenanceUntil: null, linkMode: 'primary', linkSsid: null, linkSince: null, ...extra,
 });
 const overview = (stations: StationRow[], extra: Partial<Ov> = {}): Ov => ({
   ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0, backupCount: 0 },
@@ -61,9 +63,11 @@ async function* lines(ls: CommandLine[]): AsyncGenerator<CommandLine> { for (con
 const okRes = { exit_code: 0, stdout: 'hello', stderr: '', timed_out: false };
 
 beforeEach(() => {
-  for (const k of ['login', 'logout', 'getStation', 'getSettings', 'putSettings', 'getAudit', 'getPresets', 'repair', 'streamCommands', 'getCommands', 'getCommand', 'reenroll'] as const) h[k].mockReset();
+  for (const k of ['login', 'logout', 'getStation', 'getSettings', 'putSettings', 'getAudit', 'getPresets', 'repair', 'streamCommands', 'getCommands', 'getCommand', 'reenroll', 'startMaintenance', 'endMaintenance'] as const) h[k].mockReset();
   h.getCommands.mockResolvedValue([]);
   h.reenroll.mockResolvedValue({ ok: true });
+  h.startMaintenance.mockResolvedValue({ maintenanceUntil: Date.now() + 3_600_000 });
+  h.endMaintenance.mockResolvedValue(undefined);
   h.getPresets.mockResolvedValue({ labels: LABELS, presets: PRESETS });
   h.getAudit.mockResolvedValue([]);
   h.repair.mockResolvedValue({ started: [] });
@@ -540,6 +544,26 @@ describe('StationDetail', () => {
     expect(h.repair).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Klik lagi: STB sehat, tetap perbaiki?' }));
     await waitFor(() => expect(h.repair).toHaveBeenCalledWith(['STB-1']));
+  });
+
+  it('Perawatan starts maintenance with the default 60 minutes; the minutes are selectable (15-720)', async () => {
+    await mount();
+    expect(screen.getByLabelText('Menit perawatan')).toHaveValue('60');
+    fireEvent.click(screen.getByRole('button', { name: 'Perawatan' }));
+    await waitFor(() => expect(h.startMaintenance).toHaveBeenCalledWith('STB-1', 60));
+    expect(screen.getByLabelText('Menit perawatan').querySelectorAll('option')[0]).toHaveValue('15');
+    fireEvent.change(screen.getByLabelText('Menit perawatan'), { target: { value: '720' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Perawatan' }));
+    await waitFor(() => expect(h.startMaintenance).toHaveBeenLastCalledWith('STB-1', 720));
+  });
+
+  it('during maintenance the button ends it (Akhiri perawatan) and a notice shows', async () => {
+    h.getStation.mockResolvedValue({ ...detail(), station: st(1, { status: 'disconnected', maintenanceUntil: Date.now() + 600_000 }) });
+    await mount();
+    expect(screen.queryByRole('button', { name: 'Perawatan' })).toBeNull();
+    expect(screen.getByTestId('maint-notice')).toHaveTextContent('Perawatan');
+    fireEvent.click(screen.getByRole('button', { name: 'Akhiri perawatan' }));
+    await waitFor(() => expect(h.endMaintenance).toHaveBeenCalledWith('STB-1'));
   });
 
   it('Izinkan enroll ulang needs a second click, then calls reenroll', async () => {

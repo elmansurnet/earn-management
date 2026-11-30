@@ -37,6 +37,8 @@ export interface StationRow {
   sharedIp: boolean;
   cause?: Cause;
   autoRepair: boolean;
+  /** End of the maintenance window (epoch ms) while active, else null. */
+  maintenanceUntil: number | null;
   group?: string;
   linkMode: LinkMode;
   linkSsid: string | null;

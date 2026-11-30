@@ -139,6 +139,8 @@ const isBad = (s: Status) => s === 'disconnected' || s === 'offline';
  */
 export class StatusTracker {
   private prev = new Map<string, { status: Status; since: number; cause?: Cause; from?: Status | null }>();
+  /** Stations whose bad alert / auto repair was held back by maintenance mode (episode still open). */
+  private suppressed = new Set<string>();
   private now: () => number;
 
   constructor(private d: TrackerDeps) {
@@ -148,7 +150,11 @@ export class StatusTracker {
     try {
       const open = d.db.prepare(`SELECT s.name, o.from_ts f, o.cause, o.kind FROM outages o JOIN stations s ON s.id=o.station_id
         WHERE o.to_ts IS NULL ORDER BY o.from_ts`).all() as { name: string; f: number; cause: Cause | null; kind: string | null }[];
-      for (const o of open) this.prev.set(o.name, { status: o.kind === 'disconnected' ? 'disconnected' : 'offline', since: o.f, cause: o.cause ?? undefined, from: null });
+      for (const o of open) {
+        this.prev.set(o.name, { status: o.kind === 'disconnected' ? 'disconnected' : 'offline', since: o.f, cause: o.cause ?? undefined, from: null });
+        // A restart during maintenance must not lose the "alert owed after maintenance" marker.
+        if (d.settings.inMaintenance(o.name, this.now())) this.suppressed.add(o.name);
+      }
     } catch (e) { this.log(`status tracking: seeding from open outages failed: ${(e as Error).message}`); }
   }
 
@@ -190,17 +196,32 @@ export class StatusTracker {
       if (!before && !isBad(s.status)) continue; // first sight of a healthy station
       changes.push({ name: s.name, from: before?.status ?? null, to: s.status, cause });
     }
-    // Phase 2: fan out.
+    // Phase 2: fan out. During maintenance the live feed and outage records continue, but Telegram
+    // alerts and auto repair are held back (and remembered in `suppressed`).
+    const changed = new Set<string>();
     for (const c of changes) {
+      changed.add(c.name);
       this.d.live.broadcast({ type: 'status_change', station: c.name, from: c.from, to: c.to, ...(c.cause ? { cause: c.cause } : {}), ts: now });
       if (isBad(c.to)) {
+        if (this.d.settings.inMaintenance(c.name, now)) { this.suppressed.add(c.name); continue; }
+        this.suppressed.delete(c.name);
         this.d.alerts.report(c.name, c.to, c.cause);
         if (c.to === 'disconnected') pending.push(this.repair(c.name, c.cause ?? 'unknown'));
       } else if (c.from !== null && isBad(c.from)) {
         this.d.state.repair.delete(c.name);
-        this.d.alerts.report(c.name, 'ok');
+        // An episode whose bad alert was suppressed gets no "recovered" alert either.
+        if (!this.suppressed.delete(c.name)) this.d.alerts.report(c.name, 'ok');
         this.d.repair.onRecovered(c.name);
       }
+    }
+    // Maintenance ended (expiry or DELETE) for a station that is still bad: alert + repair, once, as if new.
+    for (const name of [...this.suppressed]) {
+      const cur = this.prev.get(name);
+      if (!cur || !isBad(cur.status)) { this.suppressed.delete(name); continue; }
+      if (changed.has(name) || this.d.settings.inMaintenance(name, now)) continue;
+      this.suppressed.delete(name);
+      this.d.alerts.report(name, cur.status, cur.cause);
+      if (cur.status === 'disconnected') pending.push(this.repair(name, cur.cause ?? 'unknown'));
     }
     await Promise.all(pending);
   }
