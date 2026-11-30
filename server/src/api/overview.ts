@@ -65,7 +65,7 @@ function rows(states: StationState[], earned24h: Map<string, number>, shared: Se
 
 export function buildOverview(db: Database, settings: SettingsService, state: RuntimeState, now: number): Overview {
   const session = settings.session();
-  const states = loadStationStates(db, now, settings.idleThresholdMs(), session.status === 'valid');
+  const states = loadStationStates(db, now, settings.idleCycles(), session.status === 'valid');
 
   const dayStart = dayStartTs(now, settings.dayStart(), settings.tz());
   const all = hourlyDeltas(db, now - 7 * DAY);
@@ -143,7 +143,7 @@ export function buildStationDetail(db: Database, settings: SettingsService, stat
   const id = (db.prepare('SELECT id FROM stations WHERE name=?').get(name) as { id: number } | undefined)?.id;
   if (id === undefined) return null;
   // Only this station's row: no 7-day snapshot scan / IP attribution for every device.
-  const states = loadStationStates(db, now, settings.idleThresholdMs(), settings.session().status === 'valid');
+  const states = loadStationStates(db, now, settings.idleCycles(), settings.session().status === 'valid');
   const me = states.find((s) => s.name === name)!;
   const earned24h = new Map<string, number>();
   if (me.uuid) earned24h.set(me.uuid, earnedSince(db, [me.uuid], now - DAY));

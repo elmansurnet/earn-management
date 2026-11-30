@@ -163,7 +163,7 @@ export class StatusTracker {
     if (session.status === 'expired') this.d.alerts.sessionExpired();
     const fresh = session.status === 'valid';
     const pending: Promise<void>[] = [];
-    const states = loadStationStates(this.d.db, now, this.d.settings.idleThresholdMs(), fresh);
+    const states = loadStationStates(this.d.db, now, this.d.settings.idleCycles(), fresh);
     // Phase 1: record every transition of this evaluation first, so massOutage() (consulted by
     // RepairController.onDisconnected) sees the complete picture of a simultaneous outage.
     const changes: { name: string; from: Status | null; to: Status; cause?: Cause }[] = [];

@@ -83,7 +83,6 @@ export class SettingsService {
 
   idleCycles(): number { return this.int('idle_cycles', DEFAULT_IDLE_CYCLES, 1, 24); }
   /** TEMPORARY (Task U3 replaces the time-based idle check by cycles): derived so old status code keeps compiling. */
-  idleThresholdMs(): number { return this.idleCycles() * 60 * 60_000; }
   dayStart(): string { const v = this.raw('day_start'); return v !== null && parseHHMM(v) ? v : DEFAULT_DAY_START; }
   /** An invalid stored zone never propagates: falls back to Asia/Jakarta. */
   tz(): string { const v = this.raw('tz'); return v !== null && isValidTz(v) ? v : DEFAULT_TZ; }

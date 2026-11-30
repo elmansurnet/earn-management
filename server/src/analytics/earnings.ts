@@ -36,6 +36,27 @@ export function recordEarnings(db: Database, devices: EarnDevice[], ts: number, 
   }
 }
 
+/**
+ * Idle (spec §4.3): the `cycles` most recent hourly checkpoint intervals (consecutive hours only)
+ * all show no increase in earned_total, summed over the station's uuids per hour. A missing hour
+ * breaks the run; fewer than cycles+1 consecutive checkpoints, or a newest checkpoint older than
+ * 2 hours, means not idle.
+ */
+export function isIdle(db: Database, uuids: string[], cycles: number, now: number): boolean {
+  if (uuids.length === 0 || cycles < 1) return false;
+  const rows = db.prepare(
+    `SELECT hour_ts h, MAX(ts) t, SUM(earned_total) s FROM earn_checkpoints
+     WHERE uuid IN (${uuids.map(() => '?').join(',')}) AND earned_total IS NOT NULL
+     GROUP BY hour_ts ORDER BY hour_ts DESC LIMIT ?`).all(...uuids, cycles + 1) as { h: number; t: number; s: number }[];
+  if (rows.length < cycles + 1) return false;
+  if (now - rows[0]!.t > 2 * HOUR_MS) return false;
+  for (let i = 0; i < cycles; i++) {
+    if (rows[i]!.h - rows[i + 1]!.h !== HOUR_MS) return false;
+    if (rows[i]!.s > rows[i + 1]!.s) return false;
+  }
+  return true;
+}
+
 export function lastCheckpointTs(db: Database): number | null {
   const r = db.prepare('SELECT MAX(ts) t FROM earn_checkpoints').get() as { t: number | null };
   return r.t ?? null;

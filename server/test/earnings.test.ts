@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { openDb } from '../src/db/index.js';
-import { recordEarnings, hourOf, lastCheckpointTs, HOUR_MS, earnedSince, earnedBetween, hourlyDeltas, recentWithdrawals } from '../src/analytics/earnings.js';
+import { recordEarnings, hourOf, lastCheckpointTs, HOUR_MS, earnedSince, earnedBetween, hourlyDeltas, recentWithdrawals, isIdle } from '../src/analytics/earnings.js';
 import { minuteOfHourInTz as minuteInTz } from '../src/analytics/dayBoundary.js';
 
 const win = { startMin: 20, endMin: 30, tz: 'Asia/Jakarta' };
@@ -142,5 +142,44 @@ describe('checkpoint-based earnings', () => {
     db.prepare('INSERT INTO earn_withdrawals(uuid, ts, earned_before, earned_after, earned_total) VALUES (?,?,?,?,?)').run('u1', T0, 0.259, 0.119, 0.953);
     expect(recentWithdrawals(db, T0 - 1)).toEqual([{ name: 'STB-1', ts: T0, before: 0.259, after: 0.119 }]);
     expect(recentWithdrawals(db, T0 + 1)).toEqual([]);
+  });
+});
+
+describe('isIdle', () => {
+  const cp = (db: any, uuid: string, h: number, total: number | null) =>
+    db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)').run(uuid, at(h, 0), at(h, 25), 0, total);
+  const seed = (totals: number[], startH = 1, uuid = 'u1') => {
+    const db = openDb(':memory:');
+    totals.forEach((t, i) => cp(db, uuid, startH + i, t));
+    return db;
+  };
+  const now = at(4, 40);
+
+  it('idle: 4 flat checkpoints, cycles=3', () => {
+    expect(isIdle(seed([1, 1, 1, 1]), ['u1'], 3, now)).toBe(true);
+  });
+  it('not idle: only 3 checkpoints (2 intervals)', () => {
+    expect(isIdle(seed([1, 1, 1], 2), ['u1'], 3, now)).toBe(false);
+  });
+  it('not idle: increase in last hour', () => {
+    expect(isIdle(seed([1, 1, 1, 1.5]), ['u1'], 3, now)).toBe(false);
+  });
+  it('not idle: missing hour breaks the run', () => {
+    const db = openDb(':memory:');
+    for (const h of [1, 2, 4, 5]) cp(db, 'u1', h, 1);
+    expect(isIdle(db, ['u1'], 3, at(5, 40))).toBe(false);
+  });
+  it('not idle: newest checkpoint older than 2 hours', () => {
+    expect(isIdle(seed([1, 1, 1, 1]), ['u1'], 3, at(4, 25) + 2 * HOUR_MS + 1)).toBe(false);
+  });
+  it('sums totals across uuids per hour', () => {
+    const db = seed([1, 1, 1, 1]);
+    [2, 2, 2, 2.5].forEach((t, i) => cp(db, 'u2', 1 + i, t));
+    expect(isIdle(db, ['u1', 'u2'], 3, now)).toBe(false);
+    expect(isIdle(db, ['u1'], 3, now)).toBe(true);
+  });
+  it('not idle without checkpoints', () => {
+    expect(isIdle(openDb(':memory:'), ['u1'], 3, now)).toBe(false);
+    expect(isIdle(openDb(':memory:'), [], 3, now)).toBe(false);
   });
 });

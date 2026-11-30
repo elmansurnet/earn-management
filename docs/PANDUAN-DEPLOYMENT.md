@@ -552,6 +552,8 @@ Hasil yang benar: dashboard terbuka (kosong sampai ada STB).
 3. Buka **Pengaturan** (bagian **Ambang & pendaftaran**) -> **Token pendaftaran agen**: isi `<ENROLL_TOKEN>` (acak, min. 16 karakter; buat dengan `openssl rand -base64 24`), simpan. Token ini hanya bisa ditulis, tidak bisa dibaca lagi, jadi **simpan di catatan Anda**.
 4. Atur penyedia sesi (9.6) dan, bila perlu, Telegram.
 
+Pada bagian yang sama ada **Siklus idle** (`idle_cycles`, bawaan 3): STB berstatus **idle** bila `earned_total` tidak naik selama N jam berturut-turut (N checkpoint per jam berturut-turut tanpa kenaikan). Jam yang datanya hilang tidak dihitung "tidak naik", dan sebelum ada N+1 checkpoint berturut-turut STB tidak dianggap idle.
+
 Cara kerja enroll token: dipakai **hanya untuk pendaftaran pertama** tiap STB. Server membalas token khusus STB itu, yang disimpan agen di `/etc/earnapp-agent/state` (izin 600) dan dipakai seterusnya.
 
 ---

@@ -8,6 +8,8 @@ import { SessionExpiredError, type SessionProvider } from './session.js';
 /** Default until the settings are wired (U2). */
 const DEFAULT_EARN_WINDOW: EarnWindow = { startMin: 20, endMin: 30, tz: 'Asia/Jakarta' };
 
+const DEFAULT_IDLE_CYCLES = 3;
+
 export class Poller {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
@@ -17,7 +19,7 @@ export class Poller {
     private provider: SessionProvider,
     private bus: Bus,
     /** graceUntil: before this time offline is not recorded (server just started, agents reconnecting). */
-    private opts: { intervalMs: number; graceUntil?: number; earnWindow?: () => EarnWindow },
+    private opts: { intervalMs: number; graceUntil?: number; earnWindow?: () => EarnWindow; idleCycles?: () => number },
     private now: () => number = Date.now,
     private log: (msg: string, err: unknown) => void = (m, e) => console.error(m, e instanceof Error ? e.message : e),
   ) {}
@@ -32,10 +34,8 @@ export class Poller {
 
   /** Same derivation as the StatusTracker (loadStationStates), so both always agree on the status. */
   private updateOutages(now: number, fresh: boolean): void {
-    const v = (this.db.prepare("SELECT value v FROM settings WHERE key='idle_threshold_min'").get() as { v: string } | undefined)?.v;
-    const idleMin = Number(v);
-    const idleThresholdMs = (Number.isFinite(idleMin) && idleMin > 0 ? idleMin : 90) * 60_000;
-    for (const s of loadStationStates(this.db, now, idleThresholdMs, fresh)) {
+    const cycles = this.opts.idleCycles?.() ?? DEFAULT_IDLE_CYCLES;
+    for (const s of loadStationStates(this.db, now, cycles, fresh)) {
       if (!s.uuid || !s.last) continue;
       if (s.status === 'offline' && this.opts.graceUntil !== undefined && now < this.opts.graceUntil) continue;
       try {

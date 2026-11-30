@@ -65,7 +65,7 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
   const commands = new CommandStore(db);
   const startedAt = Date.now();
   const currentStatus = (name: string) =>
-    loadStationStates(db, Date.now(), settings.idleThresholdMs(), settings.session().status === 'valid').find((s) => s.name === name)?.status ?? null;
+    loadStationStates(db, Date.now(), settings.idleCycles(), settings.session().status === 'valid').find((s) => s.name === name)?.status ?? null;
   let tracker: StatusTracker | null = null;
   const repair = new RepairController({
     run: makeRepairRun({ send, audit, store: commands }),
@@ -91,6 +91,7 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
   const poller = new Poller(db, new SwitchingProvider(settings), bus, {
     intervalMs: POLL_MS, graceUntil: startedAt + STARTUP_GRACE_MS,
     earnWindow: () => ({ ...settings.earnWindow(), tz: settings.tz() }),
+    idleCycles: () => settings.idleCycles(),
   });
   bus.on('poll', (info) => { state.unmapped = info.unmapped; evaluate(); pushOverview(); });
 

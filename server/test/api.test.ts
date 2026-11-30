@@ -368,6 +368,20 @@ describe('overview earning (checkpoints, day boundary)', () => {
     expect(o.lastEarnUpdate).toBe(boundary + 2 * H);
     expect(o.withdrawals).toEqual([{ name: 'stb-01', ts: now - H, before: 0.9, after: 0.1 }]);
   });
+
+  it('idle after 4 consecutive flat checkpoints (3 cycles); a single flat cycle stays earning', async () => {
+    const { app, db } = setup();
+    const { cookie } = await login(app);
+    db.prepare('DELETE FROM earn_checkpoints').run();
+    const now = Date.now();
+    const cp = db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)');
+    const h0 = Math.floor(now / H) * H;
+    for (let k = 0; k < 4; k++) cp.run('u-1', h0 - k * H, now - 1000 - k * H, 0.1, 2); // flat
+    for (let k = 0; k < 2; k++) cp.run('u-2', h0 - k * H, now - 1000 - k * H, 0.1, 2); // one flat cycle only
+    const o = (await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } })).json() as Overview;
+    expect(o.stations.find((s) => s.name === 'stb-01')!.status).toBe('idle');
+    expect(o.stations.find((s) => s.name === 'stb-02')!.status).toBe('earning');
+  });
 });
 
 describe('websockets', () => {
