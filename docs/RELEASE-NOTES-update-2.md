@@ -12,6 +12,7 @@
 - **Earning per jam.** Server menyimpan checkpoint total earning tiap jam (jendela menit 20-30 WIB). "Pendapatan hari ini" dan `earned24h` per STB dihitung dari selisih checkpoint, lebih akurat daripada selisih polling 5 menit. "Update terakhir HH:MM" menunjukkan checkpoint terbaru.
 - **Withdraw terdeteksi.** Penarikan saldo di EarnApp tidak lagi tampak sebagai pendapatan negatif; ia muncul sebagai info 7 hari di Ikhtisar.
 - **Batas hari 07:15 WIB.** Hari earning berganti pukul 07:15 (Pengaturan: Batas hari, Zona waktu). Ringkasan Telegram 08.00 melaporkan hari yang sudah selesai ("Pendapatan kemarin (07:15-07:15)").
+- **Jendela checkpoint** (menit mulai/akhir, bawaan 20/30) harus selisih minimal 5 menit (polling tiap 5 menit); jendela yang lebih sempit ditolak.
 - **Siklus idle.** STB idle bila N checkpoint per jam berurutan tidak menaikkan total earning (Pengaturan: Siklus idle, bawaan 3). Menggantikan "menit idle".
 - **uuid baru otomatis.** Agen 0.3.0 melaporkan uuid EarnApp; instal ulang EarnApp tidak perlu enroll ulang, riwayat uuid disimpan, earning tetap berkesinambungan. Konflik uuid antar-STB ditolak dan diaudit (`station_uuid_conflict`).
 - **Mode perawatan.** Per STB, 15-720 menit (bawaan 60): tanpa alert dan tanpa perbaikan otomatis, badge "Perawatan".

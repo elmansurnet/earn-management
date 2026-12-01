@@ -82,14 +82,13 @@ export class SettingsService {
   }
 
   idleCycles(): number { return this.int('idle_cycles', DEFAULT_IDLE_CYCLES, 1, 24); }
-  /** TEMPORARY (Task U3 replaces the time-based idle check by cycles): derived so old status code keeps compiling. */
   dayStart(): string { const v = this.raw('day_start'); return v !== null && parseHHMM(v) ? v : DEFAULT_DAY_START; }
   /** An invalid stored zone never propagates: falls back to Asia/Jakarta. */
   tz(): string { const v = this.raw('tz'); return v !== null && isValidTz(v) ? v : DEFAULT_TZ; }
   earnWindow(): { startMin: number; endMin: number } {
     const startMin = this.int('earn_window_start_min', DEFAULT_EARN_START_MIN, 0, 59);
     const endMin = this.int('earn_window_end_min', DEFAULT_EARN_END_MIN, 0, 59);
-    return startMin < endMin ? { startMin, endMin } : { startMin: DEFAULT_EARN_START_MIN, endMin: DEFAULT_EARN_END_MIN };
+    return endMin - startMin >= 5 ? { startMin, endMin } : { startMin: DEFAULT_EARN_START_MIN, endMin: DEFAULT_EARN_END_MIN };
   }
 
   /** Telegram notice for backup Wi-Fi switches; on unless explicitly turned off. */
@@ -158,7 +157,7 @@ export class SettingsService {
     if (p.earn_window_start_min !== undefined || p.earn_window_end_min !== undefined) {
       const cur = this.earnWindow();
       const a = p.earn_window_start_min ?? cur.startMin, b = p.earn_window_end_min ?? cur.endMin;
-      if (a >= b) throw new SettingsError('earn_window_start_min: harus lebih kecil dari earn_window_end_min');
+      if (b - a < 5) throw new SettingsError('earn_window_end_min: jendela checkpoint minimal 5 menit (akhir - mulai >= 5, selisih polling 5 menit)');
     }
     this.db.transaction(() => {
       if (p.session_provider !== undefined) { this.put('session_provider', p.session_provider); changed.push('session_provider'); }

@@ -812,7 +812,7 @@ Pemeriksaan otomatis berkas deploy: `bash deploy/check.sh`.
    - **Siklus idle** (bawaan 3, 1-24): STB dianggap idle bila sebanyak ini checkpoint per jam berurutan terakhir tidak menaikkan total earning. Menggantikan "menit idle" yang lama (sudah dihapus).
    - **Batas hari (HH:MM)** (bawaan `07:15`): jam pergantian hari earning. "Pendapatan hari ini", ringkasan Telegram, dan peringkat IP dihitung dari batas ini.
    - **Zona waktu** (bawaan `Asia/Jakarta`, nama IANA): zona untuk batas hari dan jendela checkpoint. Nama tidak valid ditolak.
-   - **Jendela checkpoint: menit mulai / menit akhir** (bawaan 20 / 30, 0-59, mulai < akhir): checkpoint jam ini diambil dari polling sukses pertama dalam rentang menit ini.
+   - **Jendela checkpoint: menit mulai / menit akhir** (bawaan 20 / 30, 0-59, selisih minimal 5 menit: akhir - mulai >= 5, karena polling tiap 5 menit): checkpoint jam ini diambil dari polling sukses pertama dalam rentang menit ini.
    - Ringkasan Telegram tetap dikirim pukul 08.00 waktu server, tetapi melaporkan **hari yang sudah selesai** ("Pendapatan kemarin (07:15-07:15)"), bukan hari berjalan.
 5. **Perbarui agen di semua STB ke 0.3.0** (agen lama tetap jalan, tetapi baru 0.3.0 melaporkan uuid baru dan menangani penghapusan STB). Bangun biner (11.3.1; `bash agent/build.sh` menghasilkan `dist/earnapp-agent-linux-arm64` dan `...-armv7`; bandingkan sha256 dengan `docs/RELEASE-CHECKSUMS.txt`), lalu dari mesin pemasang:
    ```bash

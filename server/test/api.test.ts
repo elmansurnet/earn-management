@@ -344,13 +344,25 @@ describe('settings', () => {
     const { app } = setup();
     const { cookie, csrf } = await login(app);
     const h = { cookie, 'x-csrf-token': csrf };
-    for (const payload of [{ idle_cycles: 0 }, { idle_cycles: 25 }, { idle_threshold_min: 60 }, { tz: 'Mars/X' }, { day_start: '7:5' }, { earn_window_start_min: 30, earn_window_end_min: 30 }, { earn_window_start_min: 45 }, { session_provider: 'x' }, { bogus: 1 }, { stations: [{ name: 'nope', auto_repair: true }] }]) {
+    for (const payload of [{ idle_cycles: 0 }, { idle_cycles: 25 }, { idle_threshold_min: 60 }, { tz: 'Mars/X' }, { day_start: '7:5' }, { earn_window_start_min: 30, earn_window_end_min: 30 }, { earn_window_start_min: 30, earn_window_end_min: 34 }, { earn_window_start_min: 45 }, { session_provider: 'x' }, { bogus: 1 }, { stations: [{ name: 'nope', auto_repair: true }] }]) {
       expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: h, payload })).statusCode).toBe(400);
     }
   });
 });
 
 describe('overview earning (checkpoints, day boundary)', () => {
+  it('earnedToday counts a uuid shared by two stations once', async () => {
+    const { app, db } = setup();
+    const { cookie } = await login(app);
+    db.prepare('DELETE FROM earn_checkpoints').run();
+    const boundary = dayStartTs(Date.now(), '07:15', 'Asia/Jakarta');
+    const cp = db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)');
+    cp.run('u-1', 1, boundary - H, 0, 5);
+    cp.run('u-1', 2, boundary + H, 0, 6);
+    db.prepare("UPDATE stations SET earnapp_uuid='u-1'").run(); // every station shares u-1
+    const o = (await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } })).json() as Overview;
+    expect(o.kpis.earnedToday).toBeCloseTo(1, 6);
+  });
   it('earnedToday counts only since the 07:15 WIB boundary; withdraw is listed, not negative', async () => {
     const { app, db } = setup();
     const { cookie } = await login(app);

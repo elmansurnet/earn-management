@@ -13,6 +13,7 @@ import { loadStationStates } from './api/stationState.js';
 import type { LiveMessage } from './api/types.js';
 import { dayStartTs } from './analytics/dayBoundary.js';
 import { earnedBetween } from './analytics/earnings.js';
+import { stationUuids } from './earnapp/uuidHistory.js';
 
 /** The server runs on the host; Docker publishes CDP on host loopback only (deploy/docker-compose.yml). */
 export const DEFAULT_CDP_URL = 'http://127.0.0.1:9222';
@@ -26,7 +27,9 @@ export function dailySummaryData(
 ): { earnedYesterday: number; dayStart: string; online: number; total: number } {
   const latest = dayStartTs(now, settings.dayStart(), settings.tz());
   const prev = dayStartTs(latest - 1, settings.dayStart(), settings.tz());
-  const uuids = (db.prepare('SELECT earnapp_uuid u FROM stations WHERE earnapp_uuid IS NOT NULL').all() as { u: string }[]).map((r) => r.u);
+  // Every uuid in every station's history (spec 4.4), each counted once even if two stations share it.
+  const ids = (db.prepare('SELECT id FROM stations').all() as { id: number }[]).map((r) => r.id);
+  const uuids = [...new Set(ids.flatMap((id) => stationUuids(db, id)))];
   const earned = earnedBetween(db, uuids, prev, latest);
   return { earnedYesterday: Math.round(earned * 100) / 100, dayStart: settings.dayStart(), online: o.kpis.online, total: o.kpis.total };
 }

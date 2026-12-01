@@ -79,7 +79,7 @@ export function buildOverview(db: Database, settings: SettingsService, state: Ru
     uuids.push(...mine);
     earned24h.set(s.uuid, earnedSince(db, mine, now - DAY));
   }
-  const earnedToday = earnedSince(db, uuids, dayStart);
+  const earnedToday = earnedSince(db, [...new Set(uuids)], dayStart); // a uuid shared by two stations counts once
 
   const spans = db.prepare(`SELECT u.uuid u, h.ip, h.from_ts f, h.to_ts t FROM ip_history h
     JOIN (SELECT station_id, uuid FROM station_uuid_history UNION SELECT id, earnapp_uuid FROM stations WHERE earnapp_uuid IS NOT NULL) u ON u.station_id = h.station_id
