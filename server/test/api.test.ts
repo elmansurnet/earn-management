@@ -377,6 +377,7 @@ describe('overview earning (checkpoints, day boundary)', () => {
     db.prepare('INSERT INTO earn_withdrawals(uuid, ts, earned_before, earned_after, earned_total) VALUES (?,?,?,?,?)').run('u-1', now - H, 0.9, 0.1, 5.75);
     const o = (await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } })).json() as Overview;
     expect(o.dayStart).toBe(boundary);
+    expect(o.dayStartLabel).toBe('07:15 WIB');
     expect(o.kpis.earnedToday).toBeCloseTo(1, 6);
     expect(o.lastEarnUpdate).toBe(boundary + 2 * H);
     expect(o.withdrawals).toEqual([{ name: 'stb-01', ts: now - H, before: 0.9, after: 0.1 }]);

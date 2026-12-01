@@ -137,6 +137,7 @@ export function buildOverview(db: Database, settings: SettingsService, state: Ru
     session,
     warnings,
     dayStart,
+    dayStartLabel: `${settings.dayStart()} ${settings.tz() === 'Asia/Jakarta' ? 'WIB' : settings.tz()}`,
     lastEarnUpdate: lastCheckpointTs(db),
     withdrawals: recentWithdrawals(db, now - 7 * DAY),
   };

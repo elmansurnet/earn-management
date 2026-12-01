@@ -89,7 +89,7 @@ export function Overview() {
       </div>
       {!live && <div className="banner">Koneksi langsung terputus; data diperbarui tiap 15 detik.</div>}
       {overview.session.status !== 'valid' && <div className="banner">Sesi EarnApp tidak valid: data earning mungkin tidak terbarui.</div>}
-      <KpiRow kpis={overview.kpis} stations={overview.stations} />
+      <KpiRow kpis={overview.kpis} stations={overview.stations} dayStartLabel={overview.dayStartLabel} />
       <AttentionStrip items={overview.attention} onRepair={doRepair} />
       {overview.withdrawals.length > 0 && (
         <div className="sec">
@@ -102,7 +102,7 @@ export function Overview() {
       <WarningStrip warnings={overview.warnings} onSelect={(n) => sel.setMany([n])} />
       {notice && <div className="banner">{notice}</div>}
       <StationGrid stations={overview.stations} selected={sel.selected} toggle={sel.toggle} setMany={sel.setMany} />
-      <IpCards ipRanking={overview.ipRanking} sharedIps={overview.sharedIps} />
+      <IpCards ipRanking={overview.ipRanking} sharedIps={overview.sharedIps} limit={10} />
       {results.length > 0 && (
         <div className="sec results">{results.map((l) => (
           <div key={l.station} className={'error' in l.result || l.result.exit_code !== 0 ? 'err' : 'ok'}>{l.station}: {lineText(l)}</div>

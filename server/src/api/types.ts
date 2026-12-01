@@ -77,6 +77,8 @@ export interface Overview {
   warnings: LinkWarning[];
   /** Latest day boundary (epoch ms). */
   dayStart: number;
+  /** Human label of the configured day boundary, e.g. "07:15 WIB" (shown next to "Earning hari ini"). */
+  dayStartLabel: string;
   /** ts of the newest earning checkpoint; null when none yet. */
   lastEarnUpdate: number | null;
   /** Withdrawals detected in the last 7 days (newest first); informational, never negative earnings. */

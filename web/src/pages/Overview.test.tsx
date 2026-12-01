@@ -44,7 +44,7 @@ const st = (i: number, extra: Partial<StationRow> = {}): StationRow => ({
 });
 const overview = (stations: StationRow[], attention: Ov['attention'] = []): Ov => ({
   ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0, backupCount: 0 },
-  stations, unmapped: 0, attention, ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [], dayStart: 0, lastEarnUpdate: null, withdrawals: [],
+  stations, unmapped: 0, attention, ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [], dayStart: 0, dayStartLabel: '07:15 WIB', lastEarnUpdate: null, withdrawals: [],
 });
 const setOverview = (o: Ov) => act(() => { h.state.overview = o; h.listeners.forEach((f) => f()); });
 
@@ -78,6 +78,26 @@ describe('Overview earning info', () => {
     await mount();
     expect(screen.queryByText(/Update terakhir/)).toBeNull();
     expect(screen.queryByText('Withdraw terdeteksi')).toBeNull();
+  });
+});
+
+describe('Overview day boundary and IP summaries', () => {
+  it('labels Earning hari ini "sejak 07:15 WIB" (not midnight)', async () => {
+    await mount();
+    expect(screen.getByText('sejak 07:15 WIB')).toBeInTheDocument();
+    expect(screen.queryByText(/tengah malam/)).toBeNull();
+  });
+  it('keeps the IP lists to the top 10 with "Lihat semua" pointing at the IP & Earning tab', async () => {
+    h.state.overview = {
+      ...overview([st(1)]),
+      ipRanking: Array.from({ length: 14 }, (_, i) => ({ ip: `9.9.9.${i + 1}`, earned7d: 50 - i })),
+      sharedIps: Array.from({ length: 11 }, (_, i) => ({ ip: `8.8.8.${i + 1}`, stations: ['STBMANS-001', 'STBMANS-002'] })),
+    };
+    await mount();
+    expect(screen.queryByText('9.9.9.11')).toBeNull();
+    expect(screen.getByText('9.9.9.10')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Lihat semua (14)' })).toHaveAttribute('href', '/ip');
+    expect(screen.getByRole('link', { name: 'Lihat semua (11)' })).toHaveAttribute('href', '/ip');
   });
 });
 

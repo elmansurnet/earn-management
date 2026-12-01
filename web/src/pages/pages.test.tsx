@@ -58,7 +58,7 @@ const st = (i: number, extra: Partial<StationRow> = {}): StationRow => ({
 });
 const overview = (stations: StationRow[], extra: Partial<Ov> = {}): Ov => ({
   ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0, backupCount: 0 },
-  stations, unmapped: 0, attention: [], ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [], dayStart: 0, lastEarnUpdate: null, withdrawals: [], ...extra,
+  stations, unmapped: 0, attention: [], ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [], dayStart: 0, dayStartLabel: '07:15 WIB', lastEarnUpdate: null, withdrawals: [], ...extra,
 });
 
 async function* lines(ls: CommandLine[]): AsyncGenerator<CommandLine> { for (const l of ls) yield l; }

@@ -237,6 +237,12 @@ describe('KpiRow', () => {
     expect(screen.getByTestId('kpi-shared')).toHaveTextContent('2');
     expect(screen.getByText(/uptime STB 4h 4j/)).toBeInTheDocument();
   });
+
+  it('labels Earning hari ini with the configured day boundary, not midnight', () => {
+    render(<KpiRow kpis={kpis} stations={stations} dayStartLabel="07:15 WIB" />);
+    expect(screen.getByText('sejak 07:15 WIB')).toBeInTheDocument();
+    expect(screen.queryByText(/tengah malam/)).not.toBeInTheDocument();
+  });
 });
 
 describe('AttentionStrip', () => {
@@ -269,6 +275,29 @@ describe('IpCards', () => {
     expect(screen.getByText('$2.00')).toBeInTheDocument();
     expect(screen.getByText('9.9.9.9')).toBeInTheDocument();
     expect(screen.getByText(name(21))).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Lihat semua/ })).not.toBeInTheDocument(); // no limit: full lists
+  });
+
+  const manyRanking = Array.from({ length: 15 }, (_, i) => ({ ip: `10.0.0.${i + 1}`, earned7d: 100 - i }));
+  const manyShared = Array.from({ length: 12 }, (_, i) => ({ ip: `20.0.0.${i + 1}`, stations: i === 11 ? [name(1), name(2), name(3)] : [name(1), name(2)] }));
+
+  it('with a limit shows only the top 10 of each list and a "Lihat semua" link to /ip with the totals', () => {
+    render(<IpCards ipRanking={manyRanking} sharedIps={manyShared} limit={10} />);
+    expect(screen.getByText('10.0.0.10')).toBeInTheDocument();
+    expect(screen.queryByText('10.0.0.11')).not.toBeInTheDocument();
+    // shared IPs: the IP used by the most STBs comes first even though it is last alphabetically
+    expect(screen.getByText('20.0.0.12')).toBeInTheDocument();
+    expect(screen.queryByText('20.0.0.11')).not.toBeInTheDocument();
+    const links = screen.getAllByRole('link', { name: /Lihat semua/ });
+    expect(links.map((l) => l.textContent)).toEqual(['Lihat semua (15)', 'Lihat semua (12)']);
+    for (const l of links) expect(l).toHaveAttribute('href', '/ip');
+  });
+
+  it('with a limit but at most 10 items per list shows everything and no link', () => {
+    render(<IpCards ipRanking={manyRanking.slice(0, 10)} sharedIps={manyShared.slice(0, 3)} limit={10} />);
+    expect(screen.getByText('10.0.0.10')).toBeInTheDocument();
+    expect(screen.getByText('20.0.0.3')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Lihat semua/ })).not.toBeInTheDocument();
   });
 });
 

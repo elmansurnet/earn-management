@@ -68,6 +68,7 @@ export interface Overview {
   session: { status: 'valid' | 'expired' | 'error'; checkedAt: number | null };
   warnings: LinkWarning[];
   dayStart: number;
+  dayStartLabel: string;
   lastEarnUpdate: number | null;
   withdrawals: { name: string; ts: number; before: number; after: number }[];
 }

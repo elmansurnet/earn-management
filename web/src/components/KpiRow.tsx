@@ -1,7 +1,7 @@
 import { fmtDuration, fmtMoney } from '../format';
 import type { Kpis, StationRow } from '../types';
 
-export function KpiRow({ kpis, stations }: { kpis: Kpis; stations?: StationRow[] }) {
+export function KpiRow({ kpis, stations, dayStartLabel }: { kpis: Kpis; stations?: StationRow[]; dayStartLabel?: string }) {
   const putus = stations?.filter((s) => s.status === 'disconnected').length;
   const offline = Math.max(0, kpis.total - kpis.online);
   return (
@@ -10,7 +10,7 @@ export function KpiRow({ kpis, stations }: { kpis: Kpis; stations?: StationRow[]
         <div className="v ok" data-testid="kpi-online">{kpis.online}<span className="mut" style={{ fontSize: 13 }}> / {kpis.total}</span></div>
         <div className="s">{offline} offline{putus === undefined ? '' : ` · ${putus} putus EarnApp`}</div></div>
       <div className="kpi"><div className="l">Earning hari ini</div>
-        <div className="v" data-testid="kpi-earned">{fmtMoney(kpis.earnedToday)}</div><div className="s">sejak tengah malam</div></div>
+        <div className="v" data-testid="kpi-earned">{fmtMoney(kpis.earnedToday)}</div><div className="s">{dayStartLabel ? `sejak ${dayStartLabel}` : 'sejak batas hari'}</div></div>
       <div className="kpi"><div className="l">Rata-rata uptime EarnApp</div>
         <div className="v" data-testid="kpi-uptime">{fmtDuration(kpis.avgEarnappUptimeMs / 1000)}</div>
         <div className="s">vs uptime STB {fmtDuration(kpis.avgStbUptimeS)}</div></div>
