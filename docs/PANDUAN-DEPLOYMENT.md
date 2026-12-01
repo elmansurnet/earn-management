@@ -609,6 +609,32 @@ Hasil yang benar: ada `dist/earnapp-agent-linux-arm64` (bawaan) dan `dist/earnap
 
 > **Jika gagal:** `go: command not found` = pasang Go (https://go.dev/dl/) di mesin build.
 
+**11.3.1a Jika Go bentrok dengan aaPanel (checksum beda atau galat `does not match go tool version`).** aaPanel ("Go Project") memasang Go sendiri di `/usr/local/btgo` dan mengekspor `GOROOT=/usr/local/btgo`, sehingga di VPS bisa ada lebih dari satu Go (mis. Go aaPanel 1.25.0 dan Go snap/manual 1.27.4). `build.sh` memakai `go` pertama di `PATH` dan memaksa `GOTOOLCHAIN=local`, jadi Go yang salah menghasilkan checksum yang berbeda dari `docs/RELEASE-CHECKSUMS.txt` (rilis dibangun dengan **go1.27.4**; versi Go lain, walau kodenya sama, memberi checksum lain). Jangan menonaktifkan atau menghapus Go aaPanel; cukup pastikan build memakai Go yang benar.
+
+1. **Lihat Go mana yang terpakai:**
+   ```bash
+   which -a go                      # urutan di PATH; yang pertama dipakai build.sh
+   bash -c 'which go; go version'   # sama seperti yang dilihat build.sh (shell non-interaktif)
+   env | grep -i '^GO'              # GOROOT dari aaPanel?
+   ```
+   Baris pertama output `build.sh` juga mencetak versi Go yang dipakai (`# go version go1.27.4 linux/amd64 ...`); itu harus `go1.27.4`.
+2. **Pakai Go 1.27.4 hanya untuk perintah build** (tanpa mengubah aaPanel). Dua hal wajib: letakkan Go 1.27.4 di depan `PATH`, dan **buang `GOROOT`** (kalau tidak, kompiler 1.27.4 membaca library standar Go aaPanel dan gagal dengan `compile: version "go1.25.0" does not match go tool version "go1.27.4"`):
+   ```bash
+   cd /opt/earnapp-management
+   # contoh: Go 1.27.4 dari snap
+   env -u GOROOT PATH="/snap/bin:$PATH" bash agent/build.sh
+   ```
+3. **Jika belum ada Go 1.27.4**, pasang tarball resmi ke folder terpisah (tidak menyentuh snap maupun aaPanel), lalu pakai dengan cara yang sama:
+   ```bash
+   cd /tmp && curl -LO https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+   sudo mkdir -p /opt/go1.27.4 && sudo tar -C /opt/go1.27.4 -xzf go1.27.4.linux-amd64.tar.gz
+   cd /opt/earnapp-management
+   env -u GOROOT PATH="/opt/go1.27.4/go/bin:$PATH" bash agent/build.sh
+   ```
+4. **Periksa hasilnya:** baris pertama `# go version go1.27.4 linux/amd64 ...` dan dua baris `sha256` sama dengan `docs/RELEASE-CHECKSUMS.txt` (0.3.0: arm64 `c4b394f5…`, armv7 `dfb4bb25…`). Cocok = biner sah dipasang ke STB.
+
+Bila Go sudah benar tetapi checksum masih beda, periksa sumbernya: `git rev-parse HEAD` harus commit rilis, `git status --short` tidak boleh menampilkan berkas di `agent/`, dan `git ls-files --eol agent | grep -v 'i/lf'` harus kosong. **Ujung baris berkas Go mengubah checksum** (Go meng-hash isi sumber): di Windows dengan `core.autocrlf=true` berkas CRLF memberi checksum lain. Repositori sekarang memaksa LF untuk `*.go`, `go.mod`, dan `go.sum` lewat `.gitattributes`; setelah `git pull` di Windows, lakukan `git add --renormalize .` dan periksa `git status` bila checkout lama masih CRLF. Biner dari build yang bukan versi rilis tetap berfungsi, tetapi jangan membandingkannya dengan checksum rilis; catat checksum build Anda sendiri bila memakainya.
+
 **11.3.2 Satu STB: `install.sh`.** Salin tiga berkas (`install.sh`, `earnapp-agent.service`, biner) ke satu folder di STB, lalu di STB:
 ```bash
 echo "<ENROLL_TOKEN>" > token.txt && chmod 600 token.txt
