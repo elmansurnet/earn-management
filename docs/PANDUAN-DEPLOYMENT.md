@@ -169,17 +169,17 @@ Hasil yang benar: daftar aturan berisi 22, banyak baris 80,443 dari IP Cloudflar
 
 ## 4. Memasang Node.js, membangun server dan web
 
-**4.1 Pasang Node.js 20 atau lebih baru.** Node.js = mesin yang menjalankan server.
+**4.1 Pasang Node.js 22.12 atau lebih baru.** Node.js = mesin yang menjalankan server. (Node 20 sudah tidak didukung; alat build web dan tes membutuhkan Node >= 22.12.)
 ```bash
 node -v
 ```
-Jika menampilkan `v20` atau lebih tinggi, lewati ke 4.2. Jika tidak ada/terlalu lama:
+Cek `node -v` di VPS: jika menampilkan `v22.12.0` atau lebih tinggi, lewati ke 4.2. Bila lebih rendah dari 22.12 (atau tidak ada), perbarui Node dulu sebelum `npm ci`:
 ```bash
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt install -y nodejs
 node -v
 ```
-Hasil yang benar: `v22.x.x`. (aaPanel: App Store -> Node.js version manager juga boleh, asal `node -v` di terminal >= 20.)
+Hasil yang benar: `v22.12.0` atau lebih baru. (aaPanel: App Store -> Node.js version manager juga boleh, asal `node -v` di terminal >= 22.12.)
 
 **4.2 Unduh kode dan build.** Build = mengubah kode sumber menjadi program siap jalan.
 
@@ -552,6 +552,8 @@ Hasil yang benar: dashboard terbuka (kosong sampai ada STB).
 3. Buka **Pengaturan** (bagian **Ambang & pendaftaran**) -> **Token pendaftaran agen**: isi `<ENROLL_TOKEN>` (acak, min. 16 karakter; buat dengan `openssl rand -base64 24`), simpan. Token ini hanya bisa ditulis, tidak bisa dibaca lagi, jadi **simpan di catatan Anda**.
 4. Atur penyedia sesi (9.6) dan, bila perlu, Telegram.
 
+Pada bagian yang sama ada **Siklus idle** (`idle_cycles`, bawaan 3): STB berstatus **idle** bila `earned_total` tidak naik selama N jam berturut-turut (N checkpoint per jam berturut-turut tanpa kenaikan). Jam yang datanya hilang tidak dihitung "tidak naik", dan sebelum ada N+1 checkpoint berturut-turut STB tidak dianggap idle.
+
 Cara kerja enroll token: dipakai **hanya untuk pendaftaran pertama** tiap STB. Server membalas token khusus STB itu, yang disimpan agen di `/etc/earnapp-agent/state` (izin 600) dan dipakai seterusnya.
 
 ---
@@ -620,7 +622,7 @@ Hasil yang benar:
 ```bash
 systemctl status earnapp-agent --no-pager
 ```
-`active (running)`. STB muncul di dashboard dalam sekitar 1 menit. Di akhir, `install.sh` **otomatis me-restart agen** (`systemctl restart earnapp-agent`, jadi biner/pengaturan baru langsung dipakai tanpa reboot) dan mencetak `earnapp-agent version now running: <versi>`; versi itu harus sama dengan versi rilis (mis. `0.2.1`).
+`active (running)`. STB muncul di dashboard dalam sekitar 1 menit. Di akhir, `install.sh` **otomatis me-restart agen** (`systemctl restart earnapp-agent`, jadi biner/pengaturan baru langsung dipakai tanpa reboot) dan mencetak `earnapp-agent version now running: <versi>`; versi itu harus sama dengan versi rilis (mis. `0.3.0`).
 
 > **Jika gagal:** `must run as root` = awali dengan `sudo`. `token file ... is group/world readable` = `chmod 600 token.txt`. `agent binary not found` = tambahkan `--binary`. Lihat log: `journalctl -u earnapp-agent -n 50 --no-pager`.
 
@@ -791,6 +793,41 @@ Pemeriksaan otomatis berkas deploy: `bash deploy/check.sh`.
 | Setelah `bk_switch` STB hilang sesaat | normal (pindah jaringan) | tunggu sampai 10 menit; agen tersambung lagi lewat Tailscale |
 
 ### 12.3 Pembaruan
+**Update 2 (agen 0.3.0)**: ikuti urutan ini di VPS. Server dan web dirilis bersama, jadi bangun dan restart keduanya.
+
+1. **Backup basis data dulu** (migrasi 008/009 mengubah skema dan tidak bisa dibatalkan; cara backup: 12.4):
+   ```bash
+   sudo -u earnapp-mgmt sqlite3 /var/lib/earnapp-mgmt/earnapp.db ".backup '/var/lib/earnapp-mgmt/backup-pra-update2-$(date +%F).db'"
+   ```
+2. Cek `node -v` >= 22.12 (4.1), lalu:
+   ```bash
+   cd /opt/earnapp-management && sudo git pull
+   (cd server && sudo npm ci && sudo npm run build)
+   (cd web && sudo npm ci && sudo npm run build)
+   sudo systemctl restart earnapp-mgmt
+   ```
+   Basis data **dimigrasi otomatis** saat server start (migrasi 008: tabel checkpoint earning dan withdraw; 009: riwayat uuid dan kolom perawatan). Tidak ada perintah migrasi manual. Cek `sudo journalctl -u earnapp-mgmt -n 30` tanpa error.
+3. **Jam pertama setelah deploy:** angka "pendapatan hari ini" dan `earned24h` per STB menampilkan **0** sampai ada minimal **2 checkpoint per jam** (checkpoint ditulis sekali per jam pada jendela menit 20-30, jadi tunggu 1-2 jam). Status **idle** butuh N+1 checkpoint berurutan (N = Siklus idle, bawaan 3, jadi minimal 4 jam data): sebelum itu tidak ada STB yang idle karena earning. Ini normal, bukan kerusakan.
+4. **Pengaturan baru** (halaman Pengaturan, bagian "Ambang & pendaftaran"; nilai bawaan sudah masuk akal, ubah hanya bila perlu):
+   - **Siklus idle** (bawaan 3, 1-24): STB dianggap idle bila sebanyak ini checkpoint per jam berurutan terakhir tidak menaikkan total earning. Menggantikan "menit idle" yang lama (sudah dihapus).
+   - **Batas hari (HH:MM)** (bawaan `07:15`): jam pergantian hari earning. "Pendapatan hari ini", ringkasan Telegram, dan peringkat IP dihitung dari batas ini.
+   - **Zona waktu** (bawaan `Asia/Jakarta`, nama IANA): zona untuk batas hari dan jendela checkpoint. Nama tidak valid ditolak.
+   - **Jendela checkpoint: menit mulai / menit akhir** (bawaan 20 / 30, 0-59, selisih minimal 5 menit: akhir - mulai >= 5, karena polling tiap 5 menit): checkpoint jam ini diambil dari polling sukses pertama dalam rentang menit ini.
+   - Ringkasan Telegram tetap dikirim pukul 08.00 waktu server, tetapi melaporkan **hari yang sudah selesai** ("Pendapatan kemarin (07:15-07:15)"), bukan hari berjalan.
+5. **Perbarui agen di semua STB ke 0.3.0** (agen lama tetap jalan, tetapi baru 0.3.0 melaporkan uuid baru dan menangani penghapusan STB). Bangun biner (11.3.1; `bash agent/build.sh` menghasilkan `dist/earnapp-agent-linux-arm64` dan `...-armv7`; bandingkan sha256 dengan `docs/RELEASE-CHECKSUMS.txt`), lalu dari mesin pemasang:
+   ```bash
+   bash agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --reinstall --dry-run
+   bash agent/install-fleet.sh --hosts hosts.txt --server ws://<TAILSCALE_IP>:3000/agent --token-file token.txt --reinstall --jobs 3
+   ```
+   `--reinstall` memasang ulang STB yang agennya sudah aktif (tanpanya dilewati); token per-STB dipertahankan (tanpa enroll ulang), `install.sh` me-restart agen otomatis dan mencetak `earnapp-agent version now running: 0.3.0`. Opsi lain: `--jobs N` (1-10), `--user`, `--tailscale`, `--password-file`/`--ask-password`, `--binary PATH` (armv7), `--timeout SEC`. Mulai dari 1-2 STB dulu, lalu sisanya.
+
+**Mode perawatan (baru).** Detail STB -> tombol **Perawatan** (pilih menit 15-720, bawaan 60) untuk STB yang sengaja dimatikan/dipindah/diservis. Selama perawatan: tidak ada alert Telegram dan tidak ada perbaikan otomatis untuk STB itu, dan ia diberi lencana "Perawatan" di tabel. **Akhiri perawatan** mengakhirinya lebih cepat; saat habis/diakhiri dan STB masih `disconnected`/`offline`, alert dan perbaikan berjalan seperti kejadian baru. Mulai/akhir dicatat di Audit (`maintenance_start`/`maintenance_end`).
+
+**Instal ulang EarnApp / uuid baru.** Bila EarnApp di STB diinstal ulang, perangkat mendapat uuid baru. Agen 0.3.0 melaporkannya sendiri; server mencatat riwayat uuid per STB (Audit `station_uuid_changed`), dan earning STB = jumlah selisih semua uuid-nya. uuid lama yang tertinggal di dashboard EarnApp menjadi "tidak terpetakan" tanpa alert; hapus manual di dashboard EarnApp bila mau. Bila uuid yang dilaporkan sudah dimiliki STB lain, laporan ditolak dan dicatat `station_uuid_conflict` di Audit.
+
+**Hapus STB (permanen).** Detail STB -> **Hapus STB**: ketik nama STB persis. Opsi **Cabut agen dari STB juga** (STB harus online) mengirim preset `agent_uninstall`: agen menghapus dirinya (EarnApp tidak disentuh). Data STB (sampel, rollup, kejadian, riwayat IP/uuid, hasil perintah) dihapus; log Audit tetap. Agen yang masih terpasang ditolak server (kode 4403 "removed") lalu mencoba lagi tiap 10 menit, jadi cabut dari STB: `sudo bash uninstall.sh` atau massal `bash agent/install-fleet.sh --hosts hosts.txt --uninstall` (lihat PANDUAN-STB.md). Catatan: sesi terminal darurat (break-glass SSH) yang sedang terbuka tidak ditutup oleh penghapusan.
+
+**Pembaruan rutin (cara umum).**
 ```bash
 cd /opt/earnapp-management && sudo git pull
 (cd server && sudo npm ci && sudo npm run build) && (cd web && sudo npm ci && sudo npm run build)

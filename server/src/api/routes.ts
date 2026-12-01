@@ -19,7 +19,8 @@ import { CommandStore } from '../commands/store.js';
 import { PRESET_LABELS, PRESETS, presetDanger } from '../commands/presets.js';
 import { openBreakGlass, type PtyStream } from '../commands/breakglass.js';
 import type { StationSend } from '../commands/terminal.js';
-import { REENROLL } from '../ingest/ws.js';
+import { REENROLL, STATION_RE, closeStation, isStationConnected } from '../ingest/ws.js';
+import { stationUuids } from '../earnapp/uuidHistory.js';
 import { SettingsError, type SettingsService } from './settings.js';
 import { buildOverview, buildStationDetail, type RuntimeState } from './overview.js';
 import type { LiveHub } from './live.js';
@@ -59,7 +60,23 @@ export interface AppDeps {
   logger?: boolean;
   /** NDJSON keep-alive interval (default HEARTBEAT_MS). */
   heartbeatMs?: number;
+  /** Agent socket control for DELETE /api/stations/:name (default: the ingest module's live sockets). */
+  agents?: { isConnected(station: string): boolean; close(station: string, code: number, reason: string): boolean };
+  /** How long DELETE waits for the agent_uninstall result (default UNINSTALL_WAIT_MS). */
+  uninstallWaitMs?: number;
 }
+
+/**
+ * Every table holding rows of one station (foreign key to stations.id). A station delete removes
+ * them in one transaction; deleteStation.test.ts checks this list against the live schema.
+ * `audit` and the uuid-keyed earn_* tables are kept on purpose (retention prunes earn_*).
+ */
+export const STATION_CHILD_TABLES = [
+  'samples', 'sample_rollups', 'events', 'outages', 'command_results', 'ip_history',
+  'station_link', 'link_history', 'station_uuid_history',
+] as const;
+export const UNINSTALL_WAIT_MS = 15_000;
+export type AgentUninstall = 'ok' | 'failed' | 'skipped_offline' | 'not_requested';
 
 const MUTATING = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 const MAX_TARGETS = 1000;
@@ -82,6 +99,7 @@ const CommandBody = z.object({
 const RepairBody = z.object({ targets: z.array(z.string().min(1).max(64)).min(1).max(MAX_TARGETS), confirm: z.number().int().optional() }).strict();
 const HistoryQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50), before: z.coerce.number().int().optional() });
 const AuditQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100), before: z.coerce.number().int().optional() });
+const DeleteStationBody = z.object({ confirm: z.string().max(64), uninstall_agent: z.boolean().optional() }).strict();
 
 declare module 'fastify' {
   interface FastifyRequest { sessionId?: string }
@@ -115,6 +133,29 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   const unknownTargets = (targets: string[]) => [...new Set(targets)].filter((t) => !stationExists.get(t));
   const overview = () => buildOverview(deps.db, deps.settings, deps.state, now());
   const store = deps.commands ?? new CommandStore(deps.db, now);
+  const agents = deps.agents ?? { isConnected: isStationConnected, close: closeStation };
+  const stationId = deps.db.prepare('SELECT id FROM stations WHERE name=?');
+  /** One transaction: every dependent row, the station row, and the audit entry. */
+  const deleteStation = deps.db.transaction((id: number, entry: Audit) => {
+    for (const t of STATION_CHILD_TABLES) deps.db.prepare(`DELETE FROM ${t} WHERE station_id=?`).run(id);
+    deps.db.prepare('DELETE FROM stations WHERE id=?').run(id);
+    audit(entry);
+  });
+  /** agent_uninstall through the audited dispatcher; waits at most uninstallWaitMs for its result. */
+  const uninstallAgent = async (station: string): Promise<'ok' | 'failed'> => {
+    let run: DispatchRun;
+    try {
+      run = dispatch([station], { kind: 'preset', name: 'agent_uninstall' }, { auditAction: 'agent_uninstall', confirm: 1 }, { send: deps.send, audit, store });
+    } catch {
+      return 'failed';
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const first = (async () => { for await (const item of run) return item; return null; })().catch(() => null);
+    const item = await Promise.race([first, new Promise<null>((r) => { timer = setTimeout(() => r(null), deps.uninstallWaitMs ?? UNINSTALL_WAIT_MS); })]);
+    clearTimeout(timer);
+    if (!item || 'error' in item.result) return 'failed';
+    return item.result.exit_code === 0 && !item.result.timed_out ? 'ok' : 'failed';
+  };
 
   void app.register(cookie);
 
@@ -179,6 +220,51 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (r.changes === 0) return reply.code(404).send({ error: 'unknown station' });
     audit({ action: 'station_reenroll', detail: { station: req.params.name } });
     return { ok: true };
+  });
+
+  const MaintenanceBody = z.object({ minutes: z.number().int().min(15).max(720).optional() }).strict();
+
+  // Per-station maintenance: alerts + auto repair are suppressed until `maintenance_until`.
+  api.post<{ Params: { name: string } }>('/stations/:name/maintenance', async (req, reply) => {
+    const b = MaintenanceBody.safeParse(req.body ?? {});
+    if (!b.success) return bad(reply, b.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
+    const minutes = b.data.minutes ?? 60;
+    const until = now() + minutes * 60_000;
+    const r = deps.db.prepare('UPDATE stations SET maintenance_until=? WHERE name=?').run(until, req.params.name);
+    if (r.changes === 0) return reply.code(404).send({ error: 'unknown station' });
+    audit({ action: 'maintenance_start', detail: { station: req.params.name, minutes, until } });
+    return { maintenanceUntil: until };
+  });
+
+  api.delete<{ Params: { name: string } }>('/stations/:name/maintenance', async (req, reply) => {
+    const r = deps.db.prepare('UPDATE stations SET maintenance_until=NULL WHERE name=?').run(req.params.name);
+    if (r.changes === 0) return reply.code(404).send({ error: 'unknown station' });
+    audit({ action: 'maintenance_end', detail: { station: req.params.name } });
+    return reply.code(204).send();
+  });
+
+  // Permanent delete (spec §4.6). The typed station name is the confirmation; it also covers the
+  // high-danger agent_uninstall preset, which is only ever dispatched to this one station.
+  api.delete<{ Params: { name: string } }>('/stations/:name', async (req, reply) => {
+    const name = req.params.name;
+    if (!STATION_RE.test(name)) return reply.code(404).send({ error: 'unknown station' }); // never a valid row; not audited
+    const b = DeleteStationBody.safeParse(req.body ?? {});
+    if (!b.success || b.data.confirm !== name) {
+      audit({ action: 'station_delete_rejected', detail: { station: name, reason: 'confirmation required' } });
+      return bad(reply, 'confirmation required: type the station name');
+    }
+    if (!stationId.get(name)) return reply.code(404).send({ error: 'unknown station' });
+    let agentUninstall: AgentUninstall = 'not_requested';
+    if (b.data.uninstall_agent) agentUninstall = agents.isConnected(name) ? await uninstallAgent(name) : 'skipped_offline';
+    // Re-read after the wait: a concurrent delete may have won meanwhile.
+    const row = stationId.get(name) as { id: number } | undefined;
+    if (!row) return reply.code(404).send({ error: 'unknown station' });
+    const uuids = stationUuids(deps.db, row.id);
+    deleteStation(row.id, { action: 'station_delete', detail: { station: name, agentUninstall, uuids } });
+    deps.state.repair.delete(name);
+    deps.bus.emit('station_deleted', row.id, name); // tracker/repair forget it; its terminals close
+    agents.close(name, 4403, 'removed'); // after the delete: the old token no longer authenticates (4401)
+    return { deleted: true, agentUninstall };
   });
 
   api.get('/presets', async () => ({ labels: PRESET_LABELS, presets: PRESETS }));

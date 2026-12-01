@@ -147,6 +147,13 @@ export function attachBrowserSockets(server: http.Server, d: SocketDeps): WebSoc
       ws.close(1011, 'station disconnected');
     };
     d.bus.on('station_disconnected', onGone);
+    // A deleted station's agent socket closes without station_disconnected: end the session too.
+    const onDeleted = (sid: number) => {
+      if (sid !== id) return;
+      if (ws.readyState === ws.OPEN) ws.send('STB dihapus');
+      ws.close(1011, 'station removed');
+    };
+    d.bus.on('station_deleted', onDeleted);
     // The agent ended the shell (exit or its own timeout): tell the browser and close normally.
     term.onClose(() => {
       if (ws.readyState === ws.OPEN) ws.send('sesi terminal selesai');
@@ -155,6 +162,7 @@ export function attachBrowserSockets(server: http.Server, d: SocketDeps): WebSoc
     ws.on('message', (data, isBinary) => { if (alive()) onInput(data, isBinary, term.write, term.resize); });
     ws.on('close', () => {
       d.bus.off('station_disconnected', onGone);
+      d.bus.off('station_deleted', onDeleted);
       term.close();
       d.audit({ action: 'terminal_close', detail: { station } });
     });

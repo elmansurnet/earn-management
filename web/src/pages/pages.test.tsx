@@ -16,6 +16,9 @@ const h = vi.hoisted(() => ({
   getCommands: vi.fn(),
   getCommand: vi.fn(),
   reenroll: vi.fn(),
+  startMaintenance: vi.fn(),
+  endMaintenance: vi.fn(),
+  deleteStation: vi.fn(),
 }));
 
 vi.mock('../store', () => ({ useOverview: () => h.state }));
@@ -26,7 +29,8 @@ vi.mock('../api', () => {
   return {
     ApiError, LOGOUT_EVENT: 'earnapp:logout', login: h.login, logout: h.logout, getStation: h.getStation, getSettings: h.getSettings,
     putSettings: h.putSettings, getAudit: h.getAudit, getPresets: h.getPresets, repair: h.repair, streamCommands: h.streamCommands,
-    getCommands: h.getCommands, getCommand: h.getCommand, reenroll: h.reenroll,
+    getCommands: h.getCommands, getCommand: h.getCommand, reenroll: h.reenroll, startMaintenance: h.startMaintenance, endMaintenance: h.endMaintenance,
+    deleteStation: h.deleteStation,
   };
 });
 vi.mock('../components/TerminalView', () => ({ TerminalView: ({ url }: { url: string }) => <div data-testid="terminal" data-url={url} /> }));
@@ -50,20 +54,23 @@ const LABELS = Object.fromEntries(PRESETS.map((p) => [p.name, p.label]));
 
 const st = (i: number, extra: Partial<StationRow> = {}): StationRow => ({
   name: `STB-${i}`, status: 'earning', cpuPct: 5, tempC: 40, uptimeS: 100, earnappUptimeMs: 1000,
-  localIp: `192.168.1.${i}`, publicIp: `1.1.1.${i}`, earned24h: 0, sharedIp: false, autoRepair: false, linkMode: 'primary', linkSsid: null, linkSince: null, ...extra,
+  localIp: `192.168.1.${i}`, publicIp: `1.1.1.${i}`, earned24h: 0, sharedIp: false, autoRepair: false, maintenanceUntil: null, linkMode: 'primary', linkSsid: null, linkSince: null, ...extra,
 });
 const overview = (stations: StationRow[], extra: Partial<Ov> = {}): Ov => ({
   ts: Date.now(), kpis: { online: stations.length, total: stations.length, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0, backupCount: 0 },
-  stations, unmapped: 0, attention: [], ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [], ...extra,
+  stations, unmapped: 0, attention: [], ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [], dayStart: 0, lastEarnUpdate: null, withdrawals: [], ...extra,
 });
 
 async function* lines(ls: CommandLine[]): AsyncGenerator<CommandLine> { for (const l of ls) yield l; }
 const okRes = { exit_code: 0, stdout: 'hello', stderr: '', timed_out: false };
 
 beforeEach(() => {
-  for (const k of ['login', 'logout', 'getStation', 'getSettings', 'putSettings', 'getAudit', 'getPresets', 'repair', 'streamCommands', 'getCommands', 'getCommand', 'reenroll'] as const) h[k].mockReset();
+  for (const k of ['login', 'logout', 'getStation', 'getSettings', 'putSettings', 'getAudit', 'getPresets', 'repair', 'streamCommands', 'getCommands', 'getCommand', 'reenroll', 'startMaintenance', 'endMaintenance', 'deleteStation'] as const) h[k].mockReset();
+  h.deleteStation.mockResolvedValue({ deleted: true, agentUninstall: 'not_requested' });
   h.getCommands.mockResolvedValue([]);
   h.reenroll.mockResolvedValue({ ok: true });
+  h.startMaintenance.mockResolvedValue({ maintenanceUntil: Date.now() + 3_600_000 });
+  h.endMaintenance.mockResolvedValue(undefined);
   h.getPresets.mockResolvedValue({ labels: LABELS, presets: PRESETS });
   h.getAudit.mockResolvedValue([]);
   h.repair.mockResolvedValue({ started: [] });
@@ -250,7 +257,7 @@ describe('Commands', () => {
 describe('Settings', () => {
   const view = (extra: Partial<SettingsView> = {}): SettingsView => ({
     session_provider: 'chrome-cdp', cdp_url: 'http://127.0.0.1:9222', cookie_set: false, telegram_token_set: false, telegram_chat_id: null,
-    enroll_token_set: false, idle_threshold_min: 90, notify_backup_wifi: true, auto_repair_global: false, auto_repair_kill_switch: false, auto_repair_groups: [],
+    enroll_token_set: false, idle_cycles: 3, day_start: '07:15', tz: 'Asia/Jakarta', earn_window_start_min: 20, earn_window_end_min: 30, notify_backup_wifi: true, auto_repair_global: false, auto_repair_kill_switch: false, auto_repair_groups: [],
     stations: [{ name: 'STB-1', auto_repair: false, group_name: null }, { name: 'STB-2', auto_repair: true, group_name: null }], ...extra,
   });
   const mount = () => act(async () => { render(<Settings />); });
@@ -384,11 +391,36 @@ describe('Settings', () => {
     expect(screen.getByRole('checkbox', { name: 'Kill switch' })).not.toBeChecked();
   });
 
-  it('invalid idle threshold shows an inline error and is not sent', async () => {
+  it('shows the new day/cycle/window fields and no "Ambang idle"', async () => {
     await mount();
-    fireEvent.change(screen.getByLabelText('Ambang idle (menit)'), { target: { value: '2.5' } });
+    expect(screen.getByLabelText('Siklus idle')).toHaveValue(3);
+    expect(screen.getByLabelText('Batas hari (HH:MM)')).toHaveValue('07:15');
+    expect(screen.getByLabelText('Zona waktu')).toHaveValue('Asia/Jakarta');
+    expect(screen.getByLabelText('Jendela checkpoint: menit mulai')).toHaveValue(20);
+    expect(screen.getByLabelText('Jendela checkpoint: menit akhir')).toHaveValue(30);
+    expect(screen.queryByLabelText(/Ambang idle/)).toBeNull();
+  });
+
+  it('sends only the changed new fields', async () => {
+    h.putSettings.mockResolvedValue(view({ idle_cycles: 5, day_start: '06:00' }));
+    await mount();
+    fireEvent.change(screen.getByLabelText('Siklus idle'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('Batas hari (HH:MM)'), { target: { value: '06:00' } });
     fireEvent.click(screen.getByRole('button', { name: 'Simpan' }));
-    expect(screen.getByRole('alert')).toHaveTextContent(/ambang idle/i);
+    await waitFor(() => expect(h.putSettings).toHaveBeenCalledWith({ idle_cycles: 5, day_start: '06:00' }));
+  });
+
+  it.each([
+    ['Siklus idle', '2.5', /siklus idle/i],
+    ['Siklus idle', '25', /siklus idle/i],
+    ['Batas hari (HH:MM)', '7:5', /batas hari/i],
+    ['Zona waktu', 'Mars/X', /zona waktu/i],
+    ['Jendela checkpoint: menit mulai', '40', /jendela checkpoint/i],
+  ])('invalid %s=%s shows an inline error and is not sent', async (label, value, re) => {
+    await mount();
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Simpan' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(re);
     expect(h.putSettings).not.toHaveBeenCalled();
   });
 
@@ -517,6 +549,26 @@ describe('StationDetail', () => {
     await waitFor(() => expect(h.repair).toHaveBeenCalledWith(['STB-1']));
   });
 
+  it('Perawatan starts maintenance with the default 60 minutes; the minutes are selectable (15-720)', async () => {
+    await mount();
+    expect(screen.getByLabelText('Menit perawatan')).toHaveValue('60');
+    fireEvent.click(screen.getByRole('button', { name: 'Perawatan' }));
+    await waitFor(() => expect(h.startMaintenance).toHaveBeenCalledWith('STB-1', 60));
+    expect(screen.getByLabelText('Menit perawatan').querySelectorAll('option')[0]).toHaveValue('15');
+    fireEvent.change(screen.getByLabelText('Menit perawatan'), { target: { value: '720' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Perawatan' }));
+    await waitFor(() => expect(h.startMaintenance).toHaveBeenLastCalledWith('STB-1', 720));
+  });
+
+  it('during maintenance the button ends it (Akhiri perawatan) and a notice shows', async () => {
+    h.getStation.mockResolvedValue({ ...detail(), station: st(1, { status: 'disconnected', maintenanceUntil: Date.now() + 600_000 }) });
+    await mount();
+    expect(screen.queryByRole('button', { name: 'Perawatan' })).toBeNull();
+    expect(screen.getByTestId('maint-notice')).toHaveTextContent('Perawatan');
+    fireEvent.click(screen.getByRole('button', { name: 'Akhiri perawatan' }));
+    await waitFor(() => expect(h.endMaintenance).toHaveBeenCalledWith('STB-1'));
+  });
+
   it('Izinkan enroll ulang needs a second click, then calls reenroll', async () => {
     await mount();
     fireEvent.click(screen.getByRole('button', { name: 'Izinkan enroll ulang' }));
@@ -531,6 +583,60 @@ describe('StationDetail', () => {
     await waitFor(() => expect(h.repair).toHaveBeenCalledWith(['STB-1']));
     fireEvent.click(screen.getByRole('button', { name: 'Restart EarnApp' }));
     await waitFor(() => expect(h.streamCommands).toHaveBeenCalledWith({ targets: ['STB-1'], spec: { kind: 'preset', name: 'restart_earnapp' } }));
+  });
+
+  it('Hapus STB: dialog warns it is permanent, needs the exact name typed, offers maintenance 60 min and agent uninstall', async () => {
+    h.deleteStation.mockResolvedValue({ deleted: true, agentUninstall: 'ok' });
+    await mount();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Hapus STB' }));
+    const dlg = screen.getByRole('dialog', { name: 'Hapus STB' });
+    expect(dlg).toHaveTextContent(/permanen/i);
+    expect(dlg).toHaveTextContent(/tidak bisa dibatalkan/i);
+    const go = within(dlg).getByRole('button', { name: 'Hapus permanen' });
+    expect(go).toBeDisabled();
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Aktifkan Perawatan 60 menit' }));
+    await waitFor(() => expect(h.startMaintenance).toHaveBeenCalledWith('STB-1', 60));
+    const box = within(dlg).getByRole('checkbox', { name: 'Cabut agen dari STB juga' });
+    expect(box).toBeEnabled();
+    fireEvent.click(box);
+    const input = within(dlg).getByRole('textbox', { name: 'Nama STB' });
+    fireEvent.change(input, { target: { value: 'stb-1' } }); // case matters
+    expect(go).toBeDisabled();
+    fireEvent.change(input, { target: { value: 'STB-1' } });
+    expect(go).toBeEnabled();
+    expect(h.deleteStation).not.toHaveBeenCalled();
+    fireEvent.click(go);
+    await waitFor(() => expect(h.deleteStation).toHaveBeenCalledWith('STB-1', 'STB-1', true));
+    expect(await screen.findByTestId('deleted-notice')).toHaveTextContent('STB-1');
+    expect(screen.getByTestId('deleted-notice')).toHaveTextContent(/agen berhasil dicabut/i);
+  });
+
+  it('Hapus STB: the uninstall checkbox is disabled for an offline STB; Batal sends nothing', async () => {
+    h.getStation.mockResolvedValue({ ...detail(), station: st(1, { status: 'offline' }) });
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Hapus STB' }));
+    let dlg = screen.getByRole('dialog', { name: 'Hapus STB' });
+    expect(within(dlg).getByRole('checkbox', { name: 'Cabut agen dari STB juga' })).toBeDisabled();
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Batal' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(h.deleteStation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Hapus STB' }));
+    dlg = screen.getByRole('dialog', { name: 'Hapus STB' });
+    fireEvent.change(within(dlg).getByRole('textbox', { name: 'Nama STB' }), { target: { value: 'STB-1' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Hapus permanen' }));
+    await waitFor(() => expect(h.deleteStation).toHaveBeenCalledWith('STB-1', 'STB-1', false));
+  });
+
+  it('Hapus STB: a server error keeps the dialog open and shows the message', async () => {
+    h.deleteStation.mockRejectedValue(new ApiError(400, 'confirmation required: type the station name'));
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Hapus STB' }));
+    const dlg = screen.getByRole('dialog', { name: 'Hapus STB' });
+    fireEvent.change(within(dlg).getByRole('textbox', { name: 'Nama STB' }), { target: { value: 'STB-1' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Hapus permanen' }));
+    expect(await within(dlg).findByRole('alert', { name: 'Galat hapus' })).toHaveTextContent('confirmation required');
+    expect(screen.queryByTestId('deleted-notice')).toBeNull();
   });
 
   it('unknown station shows a message', async () => {

@@ -15,7 +15,7 @@ export interface Kpis {
   online: number;
   /** Mapped stations (rows of `stations`). */
   total: number;
-  /** Sum of positive dashboard `earned` deltas since local midnight. */
+  /** Earning since the latest day boundary (day_start in tz), from hourly checkpoints. */
   earnedToday: number;
   /** Mean dashboard uptime (ms) over stations that have a snapshot; 0 when none. */
   avgEarnappUptimeMs: number;
@@ -41,6 +41,8 @@ export interface StationRow {
   sharedIp: boolean;
   cause?: Cause;
   autoRepair: boolean;
+  /** End of the maintenance window (epoch ms) while active, else null. */
+  maintenanceUntil: number | null;
   group?: string;
   /** Network mode derived from the agent's `link`; `unknown` when absent or older than 5 minutes. */
   linkMode: LinkMode;
@@ -73,6 +75,12 @@ export interface Overview {
   sharedIps: { ip: string; stations: string[] }[];
   session: { status: 'valid' | 'expired' | 'error'; checkedAt: number | null };
   warnings: LinkWarning[];
+  /** Latest day boundary (epoch ms). */
+  dayStart: number;
+  /** ts of the newest earning checkpoint; null when none yet. */
+  lastEarnUpdate: number | null;
+  /** Withdrawals detected in the last 7 days (newest first); informational, never negative earnings. */
+  withdrawals: { name: string; ts: number; before: number; after: number }[];
 }
 
 export interface SamplePoint {
@@ -102,7 +110,11 @@ export interface SettingsView {
   telegram_token_set: boolean;
   telegram_chat_id: string | null;
   enroll_token_set: boolean;
-  idle_threshold_min: number;
+  idle_cycles: number;
+  day_start: string;
+  tz: string;
+  earn_window_start_min: number;
+  earn_window_end_min: number;
   notify_backup_wifi: boolean;
   auto_repair_global: boolean;
   auto_repair_kill_switch: boolean;
@@ -118,7 +130,11 @@ export interface SettingsPatch {
   telegram_token?: string | null;
   telegram_chat_id?: string | null;
   enroll_token?: string | null;
-  idle_threshold_min?: number;
+  idle_cycles?: number;
+  day_start?: string;
+  tz?: string;
+  earn_window_start_min?: number;
+  earn_window_end_min?: number;
   notify_backup_wifi?: boolean;
   auto_repair_global?: boolean;
   auto_repair_kill_switch?: boolean;

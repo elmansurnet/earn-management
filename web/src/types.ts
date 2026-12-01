@@ -37,6 +37,8 @@ export interface StationRow {
   sharedIp: boolean;
   cause?: Cause;
   autoRepair: boolean;
+  /** End of the maintenance window (epoch ms) while active, else null. */
+  maintenanceUntil: number | null;
   group?: string;
   linkMode: LinkMode;
   linkSsid: string | null;
@@ -65,6 +67,9 @@ export interface Overview {
   sharedIps: { ip: string; stations: string[] }[];
   session: { status: 'valid' | 'expired' | 'error'; checkedAt: number | null };
   warnings: LinkWarning[];
+  dayStart: number;
+  lastEarnUpdate: number | null;
+  withdrawals: { name: string; ts: number; before: number; after: number }[];
 }
 
 /** Result of one command on one station (server CmdResult minus the wire tag). */
@@ -110,7 +115,11 @@ export interface SettingsView {
   telegram_token_set: boolean;
   telegram_chat_id: string | null;
   enroll_token_set: boolean;
-  idle_threshold_min: number;
+  idle_cycles: number;
+  day_start: string;
+  tz: string;
+  earn_window_start_min: number;
+  earn_window_end_min: number;
   notify_backup_wifi: boolean;
   auto_repair_global: boolean;
   auto_repair_kill_switch: boolean;
@@ -126,7 +135,11 @@ export interface SettingsPatch {
   telegram_token?: string | null;
   telegram_chat_id?: string | null;
   enroll_token?: string | null;
-  idle_threshold_min?: number;
+  idle_cycles?: number;
+  day_start?: string;
+  tz?: string;
+  earn_window_start_min?: number;
+  earn_window_end_min?: number;
   notify_backup_wifi?: boolean;
   auto_repair_global?: boolean;
   auto_repair_kill_switch?: boolean;

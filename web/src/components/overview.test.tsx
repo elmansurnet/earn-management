@@ -19,7 +19,7 @@ function station(i: number, status: Status = 'earning', extra: Partial<StationRo
   return {
     name: name(i), status, cpuPct: 10, tempC: 48, uptimeS: 3600, earnappUptimeMs: 7_200_000,
     localIp: `192.168.1.${100 + i}`, publicIp: `125.164.1.${i}`, earned24h: 0.25, sharedIp: false,
-    autoRepair: true, linkMode: 'primary', linkSsid: 'WIFI.ID', linkSince: null, ...extra,
+    autoRepair: true, maintenanceUntil: null, linkMode: 'primary', linkSsid: 'WIFI.ID', linkSince: null, ...extra,
   };
 }
 
@@ -154,6 +154,12 @@ describe('ConfirmBulk', () => {
 });
 
 describe('StationTable', () => {
+  it('shows a "Perawatan" badge only for stations in maintenance', () => {
+    render(<Harness list={stations.map((s) => (s.name === name(7) ? { ...s, maintenanceUntil: Date.now() + 600_000 } : s))} />);
+    expect(screen.getByTestId(`maint-${name(7)}`)).toHaveTextContent('Perawatan');
+    expect(screen.queryByTestId(`maint-${name(3)}`)).toBeNull();
+  });
+
   it('sorts disconnected and offline rows above earning by default', () => {
     render(<Harness />);
     const order = rowOrder();

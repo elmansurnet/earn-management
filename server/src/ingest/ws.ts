@@ -3,6 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import type { Database } from 'better-sqlite3';
 import { recordLink } from '../analytics/linkMode.js';
+import { setStationUuid } from '../earnapp/uuidHistory.js';
 import { parseAgentMessage, parseLink, type Enrolled, type Hello } from '../protocol.js';
 import type { Bus } from '../bus.js';
 
@@ -35,12 +36,34 @@ export const resolveTs = (ts: number, now: number, onSeconds?: () => void): numb
 
 /** Connected, authenticated agent sockets by station name. */
 const connected = new Map<string, WebSocket>();
+/** Sockets closed by closeStation: their remaining frames are dropped. */
+const removed = new WeakSet<WebSocket>();
 
 /** Send a JSON message to a connected station. Returns false when it is not connected. */
 export function sendToStation(station: string, msg: object): boolean {
   const ws = connected.get(station);
   if (!ws || ws.readyState !== ws.OPEN) return false;
   ws.send(JSON.stringify(msg));
+  return true;
+}
+
+/** True while an authenticated agent socket for `station` is open. */
+export function isStationConnected(station: string): boolean {
+  const ws = connected.get(station);
+  return !!ws && ws.readyState === ws.OPEN;
+}
+
+/**
+ * Closes the station's agent socket with `code`/`reason` (e.g. 4403 'removed' after a delete).
+ * The socket is unregistered first, so its close emits no `station_disconnected` and nothing it
+ * still sends is stored. Returns false when the station has no socket.
+ */
+export function closeStation(station: string, code: number, reason: string): boolean {
+  const ws = connected.get(station);
+  if (!ws) return false;
+  connected.delete(station);
+  removed.add(ws);
+  ws.close(code, reason);
   return true;
 }
 
@@ -82,8 +105,6 @@ export function attachIngest(
     return h;
   }
   const insStation = db.prepare('INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES (?,?,?)');
-  // A null uuid (e.g. `earnapp showid` failed after a reboot) never erases a known mapping.
-  const updUuid = db.prepare('UPDATE stations SET earnapp_uuid = COALESCE(?, earnapp_uuid) WHERE id = ?');
   const setToken = db.prepare('UPDATE stations SET token_hash = ? WHERE id = ?');
   const insSample = db.prepare(
     `INSERT OR REPLACE INTO samples(station_id, ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active, earnapp_since_s)
@@ -112,7 +133,7 @@ export function attachIngest(
     const enroll = enrollHash();
     const isEnroll = !!enroll && safeEqualHex(enroll, hash);
     if (row && row.token_hash !== REENROLL && safeEqualHex(row.token_hash, hash) && !isEnroll) {
-      updUuid.run(h.earnapp_uuid, row.id);
+      setStationUuid(db, row.id, h.earnapp_uuid, Date.now());
       return { id: row.id };
     }
     if (!isEnroll) return null;
@@ -124,10 +145,13 @@ export function attachIngest(
       if (now?.token_hash !== seen) return null;
       if (now) {
         setToken.run(sha256(issued), now.id);
-        updUuid.run(h.earnapp_uuid, now.id);
+        setStationUuid(db, now.id, h.earnapp_uuid, Date.now());
         return now.id;
       }
-      return Number(insStation.run(h.station, h.earnapp_uuid, sha256(issued)).lastInsertRowid);
+      // Insert unmapped; setStationUuid maps it (guarded against another station's uuid) + opens history.
+      const id = Number(insStation.run(h.station, null, sha256(issued)).lastInsertRowid);
+      setStationUuid(db, id, h.earnapp_uuid, Date.now());
+      return id;
     });
     return { issued, commit: () => commit() };
   }
@@ -157,6 +181,7 @@ export function attachIngest(
     });
 
     function handle(data: RawData): void {
+      if (removed.has(ws)) return; // station deleted: nothing more from this socket
       if (enrolling) { enrolling.push(data); return; } // replayed once the enrollment is committed
       let msg;
       try {
@@ -197,7 +222,7 @@ export function attachIngest(
         case 'hello':
           if (msg.station) {
             const row = getStation.get(msg.station) as { id: number } | undefined;
-            if (row?.id === stationId) updUuid.run(msg.earnapp_uuid, stationId);
+            if (row?.id === stationId) setStationUuid(db, stationId, msg.earnapp_uuid, now);
           }
           break;
         case 'sample': {
@@ -223,6 +248,7 @@ export function attachIngest(
           insEvent.run(stationId, resolveTs(msg.ts, now, secondsTs(stationId, stationName!)), msg.kind, msg.detail);
           bus.emit('agent_event', stationId, msg);
           break;
+        case 'uuid': setStationUuid(db, stationId, msg.earnapp_uuid, now); break; // authenticated stations only (stationId set)
         case 'cmd_result': bus.emit('cmd_result', stationId, msg); break;
         // Consumers (TerminalBridge) only act on frames of their own session AND station.
         case 'pty_data': bus.emit('pty_data', stationId, msg); break;

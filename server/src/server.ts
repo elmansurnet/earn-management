@@ -65,7 +65,7 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
   const commands = new CommandStore(db);
   const startedAt = Date.now();
   const currentStatus = (name: string) =>
-    loadStationStates(db, Date.now(), settings.idleThresholdMs(), settings.session().status === 'valid').find((s) => s.name === name)?.status ?? null;
+    loadStationStates(db, Date.now(), settings.idleCycles(), settings.session().status === 'valid').find((s) => s.name === name)?.status ?? null;
   let tracker: StatusTracker | null = null;
   const repair = new RepairController({
     run: makeRepairRun({ send, audit, store: commands }),
@@ -79,6 +79,7 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
     log: (m) => log(m),
   });
   tracker = new StatusTracker({ db, settings, alerts, repair, live, state, audit, startedAt, log: (m) => log(m) });
+  bus.on('station_deleted', (_id, name) => { tracker?.forget(name); repair.forget(name); });
   // Backup Wi-Fi is informational: notification only (setting-controlled), never an outage or a repair.
   // Link state is always tracked; notify_backup_wifi only gates sending (inside AlertEngine).
   bus.on('link_mode', (_id, _from, to, ssid, station) => { alerts.reportLink(station, to, ssid); });
@@ -88,7 +89,11 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
     try { live.broadcast({ type: 'overview', data: buildOverview(db, settings, state, Date.now()) }); } catch (e) { log('overview broadcast failed', e); }
   };
 
-  const poller = new Poller(db, new SwitchingProvider(settings), bus, { intervalMs: POLL_MS, graceUntil: startedAt + STARTUP_GRACE_MS });
+  const poller = new Poller(db, new SwitchingProvider(settings), bus, {
+    intervalMs: POLL_MS, graceUntil: startedAt + STARTUP_GRACE_MS,
+    earnWindow: () => ({ ...settings.earnWindow(), tz: settings.tz() }),
+    idleCycles: () => settings.idleCycles(),
+  });
   bus.on('poll', (info) => { state.unmapped = info.unmapped; evaluate(); pushOverview(); });
 
   const here = dirname(fileURLToPath(import.meta.url));
@@ -115,8 +120,9 @@ export function createServer(cfg: Config, opts: ServerOptions = {}): ServerHandl
     setInterval(retention, RETENTION_MS),
   ];
   const cancelSummary = scheduleDaily(SUMMARY_HOUR, () => {
-    const o = buildOverview(db, settings, state, Date.now());
-    return alertQueue(() => alerts.dailySummary(dailySummaryData(o)))
+    const now = Date.now();
+    const o = buildOverview(db, settings, state, now);
+    return alertQueue(() => alerts.dailySummary(dailySummaryData(db, settings, o, now)))
       .catch((e) => log('daily summary failed', e));
   });
 

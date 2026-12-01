@@ -50,9 +50,50 @@ describe('final review minor: default cdp_url', () => {
   });
 });
 
-describe('final review minor: daily summary', () => {
-  it('reports earnings since local midnight (kpis.earnedToday), not the rolling 24 h', () => {
-    expect(dailySummaryData({ kpis: { earnedToday: 1.23456, online: 40, total: 45 } })).toEqual({ earnedToday: 1.23, online: 40, total: 45 });
+describe('daily summary reports the completed 07:15-07:15 day', () => {
+  const kpis = { kpis: { online: 40, total: 45 } };
+  // 08:00 WIB on 2026-12-01 = 01:00 UTC; boundaries: 2026-11-30 00:15 UTC -> 2026-12-01 00:15 UTC
+  const now = Date.UTC(2026, 11, 1, 1, 0);
+  const setup = () => {
+    const db = openDb(':memory:');
+    db.prepare("INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES ('S1','u1','h')").run();
+    const cp = db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)');
+    const add = (ts: number, total: number) => cp.run('u1', Math.floor(ts / 3_600_000) * 3_600_000, ts, 0, total);
+    add(Date.UTC(2026, 10, 29, 23, 25), 10);   // before previous boundary (baseline)
+    add(Date.UTC(2026, 10, 30, 12, 25), 10.7); // withdraw-safe: totals only grow
+    add(Date.UTC(2026, 10, 30, 23, 25), 11.5);   // last before latest boundary
+    add(Date.UTC(2026, 11, 1, 0, 20), 99);     // 07:20 today: must NOT count
+    return { db, settings: new SettingsService(db, 'test-app-secret-0123456789abcdef') };
+  };
+  it('labels the range and uses earnedBetween (07:20 checkpoint excluded)', () => {
+    const { db, settings } = setup();
+    expect(dailySummaryData(db, settings, kpis, now)).toEqual({ earnedYesterday: 1.5, dayStart: '07:15', online: 40, total: 45 });
+  });
+  it('includes every uuid in a station history (reinstall mid-day) and counts a shared uuid once', () => {
+    const { db, settings } = setup();
+    const cp = db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)');
+    const add = (u: string, ts: number, total: number) => cp.run(u, Math.floor(ts / 3_600_000) * 3_600_000, ts, 0, total);
+    // S1 was reinstalled: old uuid u0 earned 2 in the day, current uuid u1 earned 1.5 (from setup)
+    add('u0', Date.UTC(2026, 10, 29, 23, 25), 5);
+    add('u0', Date.UTC(2026, 10, 30, 23, 25), 7);
+    const s1 = (db.prepare("SELECT id FROM stations WHERE name='S1'").get() as { id: number }).id;
+    db.prepare('INSERT INTO station_uuid_history(station_id, uuid, from_ts, to_ts) VALUES (?,?,?,?)').run(s1, 'u0', 1, 2);
+    // legacy duplicate: S2 also maps to u1, which must not be counted twice
+    db.prepare("INSERT INTO stations(name, earnapp_uuid, token_hash) VALUES ('S2','u1','h')").run();
+    expect(dailySummaryData(db, settings, kpis, now).earnedYesterday).toBe(3.5);
+  });
+  it('invalid stored tz / window never reach the poller: safe defaults', () => {
+    const { db, settings } = setup();
+    db.prepare("INSERT INTO settings(key,value) VALUES ('tz','Mars/X'),('earn_window_start_min','40'),('earn_window_end_min','10')").run();
+    expect(settings.tz()).toBe('Asia/Jakarta');
+    expect(settings.earnWindow()).toEqual({ startMin: 20, endMin: 30 });
+    expect(settings.idleCycles()).toBe(3);
+    expect(() => dailySummaryData(db, settings, kpis, now)).not.toThrow();
+  });
+  it('respects a custom day_start', () => {
+    const { db, settings } = setup();
+    settings.update({ day_start: '06:00' });
+    expect(dailySummaryData(db, settings, kpis, now).dayStart).toBe('06:00');
   });
 });
 

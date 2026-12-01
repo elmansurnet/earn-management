@@ -34,6 +34,7 @@ export const PRESETS: PresetInfo[] = [
   { name: 'reboot', label: 'Reboot perangkat', category: 'Sistem', danger: 'high', description: 'Menghidupkan ulang STB; koneksi terputus beberapa menit.', timeoutS: 60 },
   { name: 'restart_tailscale', label: 'Restart Tailscale', category: 'Sistem', danger: 'caution', description: 'Memulai ulang layanan Tailscale.', timeoutS: 60 },
   { name: 'update_agent', label: 'Perbarui agent', category: 'Sistem', danger: 'caution', description: 'Memperbarui program agent di STB.', timeoutS: 120 },
+  { name: 'agent_uninstall', label: 'Cabut agen dari STB', category: 'Sistem', danger: 'high', description: 'Menghentikan dan menghapus agent earnapp-agent dari STB (biner, env, state, antrean, unit systemd) 3 detik setelah hasil terkirim; EarnApp tidak disentuh. STB tidak terpantau lagi sampai agent dipasang ulang. Untuk menghapus STB gunakan Hapus STB di Detail STB.', timeoutS: 30 },
 ];
 
 /** name -> label (kept exported for compatibility). */

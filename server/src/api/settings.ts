@@ -2,9 +2,13 @@ import type { Database } from 'better-sqlite3';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { encrypt, decrypt } from '../secrets.js';
+import { DEFAULT_TZ, isValidTz, parseHHMM } from '../analytics/dayBoundary.js';
 import type { SettingsPatch, SettingsView, SessionProviderKind } from './types.js';
 
-export const DEFAULT_IDLE_THRESHOLD_MIN = 90;
+export const DEFAULT_IDLE_CYCLES = 3;
+export const DEFAULT_DAY_START = '07:15';
+export const DEFAULT_EARN_START_MIN = 20;
+export const DEFAULT_EARN_END_MIN = 30;
 
 const nullableStr = (max: number) => z.string().trim().min(1).max(max).nullable();
 
@@ -15,7 +19,11 @@ export const SettingsPatchSchema = z.object({
   telegram_token: nullableStr(256).optional(),
   telegram_chat_id: nullableStr(64).optional(),
   enroll_token: z.string().min(16).max(256).nullable().optional(),
-  idle_threshold_min: z.number().int().min(5).max(1440).optional(),
+  idle_cycles: z.number().int().min(1).max(24).optional(),
+  day_start: z.string().refine((v) => parseHHMM(v) !== null, 'HH:MM 24 jam').optional(),
+  tz: z.string().refine(isValidTz, 'zona waktu IANA tidak valid').optional(),
+  earn_window_start_min: z.number().int().min(0).max(59).optional(),
+  earn_window_end_min: z.number().int().min(0).max(59).optional(),
   notify_backup_wifi: z.boolean().optional(),
   auto_repair_global: z.boolean().optional(),
   auto_repair_kill_switch: z.boolean().optional(),
@@ -67,11 +75,21 @@ export class SettingsService {
     return token && chatId ? { token, chatId } : null;
   }
 
-  idleThresholdMin(): number {
-    const n = Number(this.raw('idle_threshold_min'));
-    return Number.isFinite(n) && n > 0 ? n : DEFAULT_IDLE_THRESHOLD_MIN;
+  private int(key: string, def: number, min: number, max: number): number {
+    const raw = this.raw(key);
+    const n = raw === null ? NaN : Number(raw);
+    return Number.isInteger(n) && n >= min && n <= max ? n : def;
   }
-  idleThresholdMs(): number { return this.idleThresholdMin() * 60_000; }
+
+  idleCycles(): number { return this.int('idle_cycles', DEFAULT_IDLE_CYCLES, 1, 24); }
+  dayStart(): string { const v = this.raw('day_start'); return v !== null && parseHHMM(v) ? v : DEFAULT_DAY_START; }
+  /** An invalid stored zone never propagates: falls back to Asia/Jakarta. */
+  tz(): string { const v = this.raw('tz'); return v !== null && isValidTz(v) ? v : DEFAULT_TZ; }
+  earnWindow(): { startMin: number; endMin: number } {
+    const startMin = this.int('earn_window_start_min', DEFAULT_EARN_START_MIN, 0, 59);
+    const endMin = this.int('earn_window_end_min', DEFAULT_EARN_END_MIN, 0, 59);
+    return endMin - startMin >= 5 ? { startMin, endMin } : { startMin: DEFAULT_EARN_START_MIN, endMin: DEFAULT_EARN_END_MIN };
+  }
 
   /** Telegram notice for backup Wi-Fi switches; on unless explicitly turned off. */
   notifyBackupWifi(): boolean { return this.raw('notify_backup_wifi') !== '0'; }
@@ -85,8 +103,15 @@ export class SettingsService {
     } catch { return []; }
   }
 
-  /** Auto repair is on for a station when enabled globally, for its group, or for the station itself. */
+  /** True while the station's `maintenance_until` lies in the future. */
+  inMaintenance(station: string, now = Date.now()): boolean {
+    const r = this.db.prepare('SELECT maintenance_until m FROM stations WHERE name=?').get(station) as { m: number | null } | undefined;
+    return r?.m != null && r.m > now;
+  }
+
+  /** Auto repair is on for a station when enabled globally, for its group, or for the station itself; never during maintenance. */
   isAutoRepair(station: string): boolean {
+    if (this.inMaintenance(station)) return false;
     if (this.bool('auto_repair_global')) return true;
     const r = this.db.prepare('SELECT auto_repair a, group_name g FROM stations WHERE name=?').get(station) as { a: number; g: string | null } | undefined;
     if (!r) return false;
@@ -108,7 +133,11 @@ export class SettingsService {
       telegram_token_set: this.raw('telegram_token') !== null,
       telegram_chat_id: this.raw('telegram_chat_id'),
       enroll_token_set: this.raw('enroll_token') !== null,
-      idle_threshold_min: this.idleThresholdMin(),
+      idle_cycles: this.idleCycles(),
+      day_start: this.dayStart(),
+      tz: this.tz(),
+      earn_window_start_min: this.earnWindow().startMin,
+      earn_window_end_min: this.earnWindow().endMin,
       notify_backup_wifi: this.notifyBackupWifi(),
       auto_repair_global: this.bool('auto_repair_global'),
       auto_repair_kill_switch: this.killSwitch(),
@@ -125,6 +154,11 @@ export class SettingsService {
     const changed: string[] = [];
     const getSt = this.db.prepare('SELECT id FROM stations WHERE name=?');
     for (const s of p.stations ?? []) if (!getSt.get(s.name)) throw new SettingsError(`unknown station: ${s.name}`);
+    if (p.earn_window_start_min !== undefined || p.earn_window_end_min !== undefined) {
+      const cur = this.earnWindow();
+      const a = p.earn_window_start_min ?? cur.startMin, b = p.earn_window_end_min ?? cur.endMin;
+      if (b - a < 5) throw new SettingsError('earn_window_end_min: jendela checkpoint minimal 5 menit (akhir - mulai >= 5, selisih polling 5 menit)');
+    }
     this.db.transaction(() => {
       if (p.session_provider !== undefined) { this.put('session_provider', p.session_provider); changed.push('session_provider'); }
       if (p.cdp_url !== undefined) { this.put('cdp_url', p.cdp_url); changed.push('cdp_url'); }
@@ -140,7 +174,12 @@ export class SettingsService {
         this.put('enroll_token', p.enroll_token === null ? null : `sha256:${createHash('sha256').update(p.enroll_token).digest('hex')}`);
         changed.push('enroll_token');
       }
-      if (p.idle_threshold_min !== undefined) { this.put('idle_threshold_min', String(p.idle_threshold_min)); changed.push('idle_threshold_min'); }
+      for (const k of ['idle_cycles', 'earn_window_start_min', 'earn_window_end_min'] as const) {
+        if (p[k] !== undefined) { this.put(k, String(p[k])); changed.push(k); }
+      }
+      for (const k of ['day_start', 'tz'] as const) {
+        if (p[k] !== undefined) { this.put(k, p[k]!); changed.push(k); }
+      }
       if (p.notify_backup_wifi !== undefined) { this.put('notify_backup_wifi', p.notify_backup_wifi ? '1' : '0'); changed.push('notify_backup_wifi'); }
       for (const k of ['auto_repair_global', 'auto_repair_kill_switch'] as const) {
         if (p[k] !== undefined) { this.put(k, p[k] ? '1' : '0'); changed.push(k); }

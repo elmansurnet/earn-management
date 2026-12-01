@@ -80,3 +80,25 @@ describe('rollupAndPrune', () => {
     expect(count('earn_snapshots')).toBe(1);
   });
 });
+
+describe("earn_checkpoints retention", () => {
+  it("deletes checkpoints older than 35 days", () => {
+    const db = openDb(":memory:");
+    const ins = db.prepare("INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)");
+    ins.run("u", NOW - 36 * D, NOW - 36 * D, 1, 1);
+    ins.run("u", NOW - 34 * D, NOW - 34 * D, 1, 1);
+    rollupAndPrune(db, NOW);
+    expect(db.prepare("SELECT hour_ts FROM earn_checkpoints").all()).toEqual([{ hour_ts: NOW - 34 * D }]);
+  });
+});
+
+describe("earn_withdrawals retention", () => {
+  it("deletes withdrawals older than 35 days, keeps recent", () => {
+    const db = openDb(":memory:");
+    const ins = db.prepare("INSERT INTO earn_withdrawals(uuid, ts, earned_before, earned_after, earned_total) VALUES (?,?,?,?,?)");
+    ins.run("u", NOW - 36 * D, 1, 0, 1);
+    ins.run("u", NOW - 34 * D, 1, 0, 1);
+    rollupAndPrune(db, NOW);
+    expect(db.prepare("SELECT ts FROM earn_withdrawals").all()).toEqual([{ ts: NOW - 34 * D }]);
+  });
+});

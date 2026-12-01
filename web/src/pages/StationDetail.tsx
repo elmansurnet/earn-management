@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ApiError, getPresets, getStation, reenroll, repair, streamCommands } from '../api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError, deleteStation, endMaintenance, getPresets, getStation, reenroll, repair, startMaintenance, streamCommands, type AgentUninstall } from '../api';
+import { navigate } from '../router';
 import { Sparkline } from '../components/Sparkline';
 import { TerminalView } from '../components/TerminalView';
 import { ConfirmBulk } from '../components/ConfirmBulk';
@@ -10,7 +11,75 @@ import type { PresetInfo, StationDetail as Detail, Status } from '../types';
 
 const PILL: Record<Status, string> = { earning: 'ok', idle: 'idle', disconnected: 'bad', offline: 'off' };
 
+const MAINT_MINUTES = [15, 30, 60, 120, 240, 480, 720];
+
 const range = (xs: number[], unit: string) => (xs.length ? `${Math.round(Math.min(...xs))}–${Math.round(Math.max(...xs))}${unit}` : '—');
+
+const UNINSTALL_LABEL: Record<AgentUninstall, string> = {
+  ok: 'agen berhasil dicabut dari STB',
+  failed: 'agen GAGAL dicabut (jalankan uninstall.sh di STB)',
+  skipped_offline: 'agen tidak dicabut karena STB offline (jalankan uninstall.sh di STB)',
+  not_requested: 'agen tidak dicabut (jalankan uninstall.sh di STB bila perlu)',
+};
+
+/** Permanent delete: the exact station name must be typed; maintenance is offered first. */
+function DeleteDialog({ name, online, maintenanceUntil, onMaintenance, onDeleted, onCancel }: {
+  name: string; online: boolean; maintenanceUntil: number | null;
+  onMaintenance: () => void; onDeleted: (r: AgentUninstall) => void; onCancel: () => void;
+}) {
+  const [typed, setTyped] = useState('');
+  const [uninstall, setUninstall] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const ok = typed === name && !busy;
+  const submit = async () => {
+    if (!ok) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await deleteStation(name, typed, online && uninstall);
+      onDeleted(r.agentUninstall);
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : 'Gagal menghapus STB');
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="modal-back">
+      <div className="modal" role="dialog" aria-label="Hapus STB">
+        <h3>Hapus STB {name}</h3>
+        <div className="confirm-warn">
+          Penghapusan bersifat permanen dan tidak bisa dibatalkan: STB ini beserta sampel, rollup, kejadian, riwayat putus, IP, jalur
+          dan uuid, serta hasil perintahnya dihapus dari server. Log audit tetap disimpan; data earning per uuid dibiarkan.
+        </div>
+        {maintenanceUntil
+          ? <div className="mut">Perawatan aktif sampai {fmtTime(maintenanceUntil)}.</div>
+          : (
+            <div className="mut">
+              Saran: aktifkan perawatan dulu agar tidak ada alert atau perbaikan otomatis selama STB dibongkar.{' '}
+              <button className="btn" disabled={busy} onClick={onMaintenance}>Aktifkan Perawatan 60 menit</button>
+            </div>
+          )}
+        <label>
+          <input type="checkbox" aria-label="Cabut agen dari STB juga" checked={online && uninstall} disabled={!online || busy}
+            onChange={(e) => setUninstall(e.target.checked)} /> Cabut agen dari STB juga
+        </label>
+        <div className="mut">
+          {online
+            ? 'Agen dihentikan dan dihapus dari STB (EarnApp tidak disentuh). Bila gagal, STB tetap dihapus.'
+            : 'STB offline: agen tidak bisa dicabut dari sini; jalankan uninstall.sh di STB.'}
+        </div>
+        <div className="mut">Ketik <b>{name}</b> untuk menghapus.</div>
+        <input type="text" autoComplete="off" aria-label="Nama STB" value={typed} onChange={(e) => setTyped(e.target.value)} />
+        {err && <div className="banner" role="alert" aria-label="Galat hapus">{err}</div>}
+        <div className="acts">
+          <button className="btn" disabled={busy} onClick={onCancel}>Batal</button>
+          <button className="btn dng" disabled={!ok} onClick={() => void submit()}>{busy ? 'Menghapus…' : 'Hapus permanen'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function StationDetail({ name }: { name: string }) {
   const [d, setD] = useState<Detail | null>(null);
@@ -21,8 +90,13 @@ export function StationDetail({ name }: { name: string }) {
   const [presets, setPresets] = useState<PresetInfo[]>([]);
   const [repairArmed, setRepairArmed] = useState(false);
   const [reenrollArmed, setReenrollArmed] = useState(false);
+  const [minutes, setMinutes] = useState('60');
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleted, setDeleted] = useState<AgentUninstall | null>(null);
+  const deletedRef = useRef(false);
 
   const load = useCallback(() => {
+    if (deletedRef.current) return;
     getStation(name).then((x) => { setD(x); setError(null); }).catch((e) => {
       if (e instanceof ApiError && e.status === 404) setError('STB tidak ditemukan');
       else if (!(e instanceof ApiError && e.status === 401)) setError('Gagal memuat data STB');
@@ -62,6 +136,30 @@ export function StationDetail({ name }: { name: string }) {
     try { await reenroll(name); setNotice(`Enroll ulang diizinkan untuk ${name}: pasang ulang agent dengan enroll token`); } catch (e) { setNotice(e instanceof ApiError ? e.message : 'Gagal mengizinkan enroll ulang'); }
   };
 
+  const toggleMaintenance = async () => {
+    setNotice(null);
+    try {
+      if (d?.station.maintenanceUntil) { await endMaintenance(name); setNotice(`Perawatan ${name} diakhiri`); }
+      else { await startMaintenance(name, Number(minutes)); setNotice(`Mode perawatan aktif untuk ${name} (${minutes} menit)`); }
+      load();
+    } catch (e) { setNotice(e instanceof ApiError ? e.message : 'Gagal mengubah mode perawatan'); }
+  };
+
+  const maintenance60 = async () => {
+    setNotice(null);
+    try { await startMaintenance(name, 60); setNotice(`Mode perawatan aktif untuk ${name} (60 menit)`); load(); } catch (e) { setNotice(e instanceof ApiError ? e.message : 'Gagal mengaktifkan perawatan'); }
+  };
+
+  const onDeleted = (r: AgentUninstall) => { deletedRef.current = true; setDeleteOpen(false); setDeleted(r); };
+
+  if (deleted) {
+    return (
+      <div className="ea">
+        <div className="banner" data-testid="deleted-notice">STB {name} dihapus permanen; {UNINSTALL_LABEL[deleted]}.</div>
+        <button className="btn" onClick={() => navigate('/')}>Kembali ke Ikhtisar</button>
+      </div>
+    );
+  }
   if (error) return <div className="ea"><div className="banner">{error}</div></div>;
   if (!d) return <div className="ea"><div className="mut">Memuat data…</div></div>;
 
@@ -79,13 +177,25 @@ export function StationDetail({ name }: { name: string }) {
         <div className="meta"><span className={`pill ${PILL[s.status]}`}>{STATUS_LABEL[s.status]}{s.cause ? ` · ${CAUSE_LABEL[s.cause]}` : ''}</span></div>
       </div>
       {notice && <div className="banner">{notice}</div>}
+      {s.maintenanceUntil && <div className="banner" data-testid="maint-notice">Perawatan sampai {fmtTime(s.maintenanceUntil)}: alert Telegram dan perbaikan otomatis dijeda.</div>}
       <div className="acts-row">
         <button className="btn pri" onClick={clickRepair} onBlur={() => setRepairArmed(false)}>{repairArmed ? 'Klik lagi: STB sehat, tetap perbaiki?' : 'Perbaiki sekarang'}</button>
         <button className="btn" onClick={() => void runPreset('restart_earnapp')}>Restart EarnApp</button>
         <button className="btn dng" onClick={() => setRebootOpen(true)}>Reboot</button>
         <button className="btn" onClick={() => setTerm((t) => (t === 'station' ? 'none' : 'station'))}>Terminal</button>
         <button className="btn dng" onClick={() => setTerm((t) => (t === 'breakglass' ? 'none' : 'breakglass'))}>SSH darurat</button>
+        {s.maintenanceUntil
+          ? <button className="btn" onClick={() => void toggleMaintenance()}>Akhiri perawatan</button>
+          : (
+            <>
+              <button className="btn" onClick={() => void toggleMaintenance()}>Perawatan</button>
+              <select aria-label="Menit perawatan" value={minutes} onChange={(e) => setMinutes(e.target.value)}>
+                {MAINT_MINUTES.map((m) => <option key={m} value={m}>{m} menit</option>)}
+              </select>
+            </>
+          )}
         <button className="btn" onClick={() => void clickReenroll()} onBlur={() => setReenrollArmed(false)}>{reenrollArmed ? 'Klik lagi untuk izinkan enroll ulang' : 'Izinkan enroll ulang'}</button>
+        <button className="btn dng" onClick={() => setDeleteOpen(true)}>Hapus STB</button>
       </div>
       {restartNote && <div className="preset-desc caution" data-testid="restart-warning">{restartNote}</div>}
       {term !== 'none' && (
@@ -157,6 +267,10 @@ export function StationDetail({ name }: { name: string }) {
       {rebootOpen && (
         <ConfirmBulk count={1} warning="Menghidupkan ulang STB; koneksi terputus beberapa menit."
           onCancel={() => setRebootOpen(false)} onConfirm={() => { setRebootOpen(false); void runPreset('reboot'); }} />
+      )}
+      {deleteOpen && (
+        <DeleteDialog name={name} online={s.status !== 'offline'} maintenanceUntil={s.maintenanceUntil}
+          onMaintenance={() => void maintenance60()} onDeleted={onDeleted} onCancel={() => setDeleteOpen(false)} />
       )}
     </div>
   );

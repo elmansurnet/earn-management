@@ -5,7 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOSTS_FILE="" SERVER="" TOKEN_FILE="" BINARY="$SCRIPT_DIR/../dist/earnapp-agent-linux-arm64"
-RUSER=root JOBS=3 TIMEOUT=180 DRY=0 TS=0 REINSTALL=0 RESET=0 KEEP=0
+RUSER=root JOBS=3 TIMEOUT=180 DRY=0 TS=0 REINSTALL=0 RESET=0 KEEP=0 UNINSTALL=0
 PASS_FILE="" ASK_PASS=0 PASSWORD="" AUTH_MODE=key
 # EARNAPP_FLEET_SKIP_PERM_CHECK=1 skips ONLY the token-file permission check. It exists for check.sh
 # (Windows filesystems ignore chmod); never set it in real use.
@@ -14,6 +14,7 @@ TOKEN=""
 usage() {
   cat <<'USAGE'
 Usage: install-fleet.sh --hosts FILE --server URL --token-file FILE [options]
+       install-fleet.sh --hosts FILE --uninstall [--dry-run] [SSH options]
 
 Required:
   --hosts FILE       one STB per line: hostname[,station]   ('#' comments and blank lines ignored)
@@ -43,6 +44,9 @@ Options:
                      agent so the new version runs right away (it prints the running version)
   --reset-state      pass --reset-state to install.sh: delete the STB's saved per-STB token so it must be
                      enrolled again (needs the owner's "Izinkan enroll ulang" in the dashboard first)
+  --uninstall        REMOVE the agent instead: runs agent/uninstall.sh --yes on every host (stops + disables
+                     earnapp-agent, deletes its binary, env, state, queue and unit; EarnApp is NOT touched).
+                     --server/--token-file/--binary are not needed (ignored). Delete the STBs in the dashboard too.
   --dry-run          print the plan (token masked) and run NO ssh/scp/tailscale
   -h, --help         show this help
 
@@ -70,6 +74,7 @@ while [ $# -gt 0 ]; do
     --tailscale) TS=1; shift ;;
     --reinstall) REINSTALL=1; shift ;;
     --reset-state) RESET=1; REINSTALL=1; shift ;;
+    --uninstall) UNINSTALL=1; shift ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
@@ -78,9 +83,12 @@ done
 
 missing=""
 [ -n "$HOSTS_FILE" ] || missing="$missing --hosts"
+if [ "$UNINSTALL" -eq 0 ]; then
 [ -n "$SERVER" ] || missing="$missing --server"
 [ -n "$TOKEN_FILE" ] || missing="$missing --token-file"
+fi
 if [ -n "$missing" ]; then usage >&2; die "missing required option(s):$missing"; fi
+if [ "$UNINSTALL" -eq 1 ] && { [ "$REINSTALL" -eq 1 ] || [ "$RESET" -eq 1 ]; }; then die "--uninstall cannot be combined with --reinstall/--reset-state"; fi
 
 host_re='^[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$'
 station_re='^[A-Za-z0-9._-]{1,64}$'
@@ -88,13 +96,14 @@ url_re='^wss?://[A-Za-z0-9._:/?=&%@~+-]+$'
 token_re='^[A-Za-z0-9._~+/=:-]+$'
 user_re='^[a-z_][a-z0-9_-]{0,31}$'
 
-[[ "$SERVER" =~ $url_re ]] || die "invalid --server: URL must start with ws:// or wss:// and contain no spaces/quotes"
+[ "$UNINSTALL" -eq 1 ] || [[ "$SERVER" =~ $url_re ]] || die "invalid --server: URL must start with ws:// or wss:// and contain no spaces/quotes"
 [[ "$RUSER" =~ $user_re ]] || die "invalid --user: $RUSER"
 [[ "$JOBS" =~ ^[0-9]+$ ]] && [ "$JOBS" -ge 1 ] && [ "$JOBS" -le 10 ] || die "--jobs must be 1-10"
 [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && [ "$TIMEOUT" -ge 10 ] && [ "$TIMEOUT" -le 3600 ] || die "--timeout must be 10-3600 seconds"
 [ -f "$HOSTS_FILE" ] || die "hosts file not found: $HOSTS_FILE"
 
-# ---- token file (same rules as install.sh) ----
+# ---- token file (same rules as install.sh; not used by --uninstall) ----
+if [ "$UNINSTALL" -eq 0 ]; then
 [ -f "$TOKEN_FILE" ] || die "token file not found: $TOKEN_FILE"
 perm="$(stat -c '%a' "$TOKEN_FILE" 2>/dev/null || stat -f '%Lp' "$TOKEN_FILE" 2>/dev/null || echo 777)"
 perm="${perm: -3}"
@@ -110,6 +119,7 @@ IFS= read -r TOKEN < "$TOKEN_FILE" || true
 TOKEN="${TOKEN//[[:space:]]/}"
 [ -n "$TOKEN" ] || die "token file is empty: $TOKEN_FILE"
 [[ "$TOKEN" =~ $token_re ]] || die "invalid token: only A-Z a-z 0-9 . _ ~ + / = : - allowed"
+fi
 
 # ---- SSH password (optional; for STBs that only accept a root password) ----
 if [ -n "$PASS_FILE" ] && [ "$ASK_PASS" -eq 1 ]; then die "use either --password-file or --ask-password, not both"; fi
@@ -159,11 +169,30 @@ done < "$HOSTS_FILE"
 
 INSTALL_SH="$SCRIPT_DIR/install.sh"
 UNIT_FILE="$SCRIPT_DIR/earnapp-agent.service"
+UNINSTALL_SH="$SCRIPT_DIR/uninstall.sh"
 SKIP_FLAG="--skip-if-installed"
 [ "$REINSTALL" -eq 0 ] || SKIP_FLAG=""
 [ "$RESET" -eq 0 ] || SKIP_FLAG="--reset-state"
 
 # ---- dry run ----
+if [ "$DRY" -eq 1 ] && [ "$UNINSTALL" -eq 1 ]; then
+  echo "[dry-run] UNINSTALL from ${#HOST_LIST[@]} host(s); transport: $([ "$TS" -eq 1 ] && echo 'tailscale ssh' || echo 'ssh/scp'); user: $RUSER; jobs: $JOBS; timeout: ${TIMEOUT}s"
+  if [ "$AUTH_MODE" = password ]; then
+    echo "[dry-run] login: root PASSWORD (***) via SSH_ASKPASS helper; never on a command line"
+  else
+    echo "[dry-run] login: SSH key / agent (BatchMode)"
+  fi
+  for i in "${!HOST_LIST[@]}"; do
+    echo "[dry-run] ${HOST_LIST[$i]} (station ${STATION_LIST[$i]}):"
+    echo "            1. create a private temp dir on the STB"
+    echo "            2. copy uninstall.sh into it"
+    echo "            3. run uninstall.sh --yes (stop + disable earnapp-agent, remove binary/env/state/queue/unit; EarnApp NOT touched)"
+    echo "            4. delete the temp dir"
+  done
+  echo "[dry-run] then delete the STBs in the dashboard (Detail STB > Hapus STB)."
+  echo "[dry-run] nothing was executed."
+  exit 0
+fi
 if [ "$DRY" -eq 1 ]; then
   echo "[dry-run] ${#HOST_LIST[@]} host(s); transport: $([ "$TS" -eq 1 ] && echo 'tailscale ssh' || echo 'ssh/scp'); user: $RUSER; jobs: $JOBS; timeout: ${TIMEOUT}s"
   echo "[dry-run] server: $SERVER"
@@ -185,9 +214,13 @@ if [ "$DRY" -eq 1 ]; then
   exit 0
 fi
 
+if [ "$UNINSTALL" -eq 1 ]; then
+  [ -f "$UNINSTALL_SH" ] || die "uninstall.sh not found next to install-fleet.sh"
+else
 [ -f "$BINARY" ] || die "agent binary not found: $BINARY (build it, or pass --binary)"
 [ -f "$INSTALL_SH" ] || die "install.sh not found next to install-fleet.sh"
 [ -f "$UNIT_FILE" ] || die "earnapp-agent.service not found next to install-fleet.sh"
+fi
 if [ "$TS" -eq 1 ]; then command -v tailscale >/dev/null 2>&1 || die "tailscale not found"; else
   command -v ssh >/dev/null 2>&1 && command -v scp >/dev/null 2>&1 || die "ssh/scp not found"
 fi
@@ -263,16 +296,39 @@ bash install.sh --server '$SERVER' --token-file token --station '$station' --bin
   fi
 }
 
+# uninstall_host HOST  -> same transport as deploy_host; runs uninstall.sh --yes (EarnApp is not touched)
+uninstall_host() {
+  local host="$1" rd sudo_cmd="" script
+  [ "$RUSER" = root ] || sudo_cmd="sudo -n "
+  rd="$(rsh "$host" 'umask 077; mktemp -d /tmp/earnapp-fleet.XXXXXX')" || { echo "tidak bisa tersambung (SSH/Tailscale)"; return 1; }
+  rd="${rd//$'\r'/}"
+  [[ "$rd" =~ ^/tmp/earnapp-fleet\.[A-Za-z0-9]+$ ]] || { echo "jawaban STB tidak dikenal saat membuat folder sementara"; return 1; }
+  rput "$host" "$UNINSTALL_SH" "$rd/uninstall.sh" || { echo "gagal menyalin uninstall.sh"; return 1; }
+  script="set -eu
+RD='$rd'
+trap 'rm -rf \"\$RD\"' EXIT
+cd \"\$RD\"
+bash uninstall.sh --yes"
+  if ! printf '%s\n' "$script" | rsh "$host" "${sudo_cmd}bash -s"; then
+    rsh "$host" "rm -rf '$rd'" >/dev/null 2>&1 || true
+    echo "uninstall.sh gagal di STB"; return 1
+  fi
+}
+
 run_host() { # run_host INDEX
   local masked i="$1" host="${HOST_LIST[$1]}" station="${STATION_LIST[$1]}" log="$WORK/log.$1" rc=0 msg
+  if [ "$UNINSTALL" -eq 1 ]; then uninstall_host "$host" >"$log" 2>&1 || rc=$?; else
   deploy_host "$host" "$station" >"$log" 2>&1 || rc=$?
+  fi
   masked="$(cat "$log" 2>/dev/null || true)"
-  masked="${masked//$TOKEN/***}"
+  if [ -n "$TOKEN" ]; then masked="${masked//$TOKEN/***}"; fi
   if [ -n "$PASSWORD" ]; then masked="${masked//"$PASSWORD"/***}"; fi
   printf '%s
 ' "$masked" > "$log"
   msg="$(tail -n 1 "$log" 2>/dev/null || true)"
-  if [ "$rc" -eq 0 ]; then
+  if [ "$rc" -eq 0 ] && [ "$UNINSTALL" -eq 1 ]; then
+    printf 'OK\t%s\t%s\t%s\n' "$host" "$station" "agen dicabut" > "$WORK/res.$i"
+  elif [ "$rc" -eq 0 ]; then
     if grep -q 'sudah terpasang' "$log" 2>/dev/null || grep -q 'already installed' "$log" 2>/dev/null; then
       printf 'OK\t%s\t%s\t%s\n' "$host" "$station" "dilewati (agen sudah terpasang)" > "$WORK/res.$i"
     else
@@ -283,7 +339,9 @@ run_host() { # run_host INDEX
   fi
 }
 
+if [ "$UNINSTALL" -eq 1 ]; then echo "Mencabut agen dari ${#HOST_LIST[@]} STB (paralel: $JOBS)..."; else
 echo "Memasang agen di ${#HOST_LIST[@]} STB (paralel: $JOBS)..."
+fi
 for i in "${!HOST_LIST[@]}"; do
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.2; done
   echo "  mulai: ${HOST_LIST[$i]} (station ${STATION_LIST[$i]})"

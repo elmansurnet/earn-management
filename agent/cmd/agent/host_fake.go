@@ -15,7 +15,7 @@
 //	FAKE_BACKOFF_MS       caps every reconnect back-off (incl. the 30 s after close 4401)
 //	FAKE_STDIN_STOP=1     a clean shutdown when stdin reaches EOF (Windows has no SIGTERM)
 //
-// The dangerous presets (restart_earnapp, reboot, restart_tailscale, update_agent) and status /
+// The dangerous presets (restart_earnapp, reboot, restart_tailscale, update_agent, agent_uninstall) and status /
 // wifi_qc are replaced by harmless scripts so a test machine is never touched.
 package main
 
@@ -37,13 +37,14 @@ import (
 func init() {
 	safe := func(name, script string) {
 		def := exec.Presets[name]
-		def.Script, def.Reboot, def.Update = script, false, false
+		def.Script, def.Reboot, def.Update, def.Uninstall = script, false, false, false
 		exec.Presets[name] = def // TimeoutS is kept: it must stay equal to the server's table
 	}
 	safe("restart_earnapp", `echo "fake restart_earnapp ok"`)
 	safe("reboot", `echo "fake reboot (not rebooting)"`)
 	safe("restart_tailscale", `echo "fake restart_tailscale ok"`)
 	safe("update_agent", `echo "fake update_agent (nothing updated)"`)
+	safe("agent_uninstall", `echo "fake agent_uninstall (nothing removed)"`)
 	safe("status", `echo "== fake status"; echo "uptime ok"`)
 	safe("wifi_qc", `sleep 2; echo done`)
 }

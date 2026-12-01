@@ -12,6 +12,7 @@ import { navigate } from '../router';
 import { useSelection } from '../selection';
 import { useOverview } from '../store';
 import { dangerNote, isHigh } from '../presets';
+import { fmtHHMM, fmtMoney, fmtTime } from '../format';
 import type { CommandLine, PresetInfo } from '../types';
 
 function useNow(ms: number): number {
@@ -83,12 +84,21 @@ export function Overview() {
         <div className="meta">
           <span><span className={`dot${overview.session.status === 'valid' ? '' : overview.session.status === 'error' ? ' warn' : ' err'}`} />{sessionLabel}</span>
           <span>Data diperbarui {ago} dtk lalu</span>
+          {overview.lastEarnUpdate !== null && <span>Update terakhir {fmtHHMM(overview.lastEarnUpdate)}</span>}
         </div>
       </div>
       {!live && <div className="banner">Koneksi langsung terputus; data diperbarui tiap 15 detik.</div>}
       {overview.session.status !== 'valid' && <div className="banner">Sesi EarnApp tidak valid: data earning mungkin tidak terbarui.</div>}
       <KpiRow kpis={overview.kpis} stations={overview.stations} />
       <AttentionStrip items={overview.attention} onRepair={doRepair} />
+      {overview.withdrawals.length > 0 && (
+        <div className="sec">
+          <h3>Withdraw terdeteksi</h3>
+          {overview.withdrawals.map((w) => (
+            <div key={`${w.name}-${w.ts}`} className="mut">{w.name}: {fmtMoney(w.before)} → {fmtMoney(w.after)} ({fmtTime(w.ts)})</div>
+          ))}
+        </div>
+      )}
       <WarningStrip warnings={overview.warnings} onSelect={(n) => sel.setMany([n])} />
       {notice && <div className="banner">{notice}</div>}
       <StationGrid stations={overview.stations} selected={sel.selected} toggle={sel.toggle} setMany={sel.setMany} />

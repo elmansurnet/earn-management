@@ -481,3 +481,86 @@ describe('fix wave S3: the per-station token hash is committed only after the en
     expect((db.prepare('SELECT COUNT(*) n FROM events').get() as any).n).toBe(1);
   });
 });
+
+describe('uuid updates', () => {
+  const hist = () => db.prepare('SELECT uuid, to_ts t FROM station_uuid_history ORDER BY from_ts, rowid').all() as { uuid: string; t: number | null }[];
+  const cur = () => (db.prepare('SELECT earnapp_uuid u FROM stations').get() as { u: string }).u;
+  /** Enrolls and returns the still-open authenticated socket plus the issued token. */
+  async function enrolled(uuid: string | null): Promise<{ ws: WebSocket; token: string }> {
+    const ws = await connect();
+    const m = nextMsg(ws);
+    ws.send(hello('good', uuid));
+    return { ws, token: String((await m).token) };
+  }
+
+  it('a uuid frame from an authenticated station updates mapping + history; same uuid adds nothing', async () => {
+    const { ws } = await enrolled('sdk-node-aaa');
+    expect(hist()).toEqual([{ uuid: 'sdk-node-aaa', t: null }]);
+    ws.send(JSON.stringify({ t: 'uuid', earnapp_uuid: 'sdk-node-bbb' }));
+    await wait(100);
+    expect(cur()).toBe('sdk-node-bbb');
+    expect(hist().map((r) => r.uuid)).toEqual(['sdk-node-aaa', 'sdk-node-bbb']);
+    expect(hist()[0]!.t).not.toBeNull();
+    expect(db.prepare("SELECT 1 FROM audit WHERE action='station_uuid_changed'").all()).toHaveLength(1);
+    expect(db.prepare("SELECT 1 FROM events WHERE kind='uuid_changed'").all()).toHaveLength(1);
+    ws.send(JSON.stringify({ t: 'uuid', earnapp_uuid: 'sdk-node-bbb' }));
+    await wait(100);
+    expect(hist()).toHaveLength(2);
+  });
+
+  it('a malformed uuid frame is ignored: socket stays open, mapping intact', async () => {
+    const { ws } = await enrolled('sdk-node-aaa');
+    ws.send(JSON.stringify({ t: 'uuid', earnapp_uuid: 'not-a-uuid; DROP' }));
+    ws.send(JSON.stringify({ t: 'uuid', earnapp_uuid: null }));
+    await wait(100);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    expect(cur()).toBe('sdk-node-aaa');
+    expect(hist()).toHaveLength(1);
+  });
+
+  it("a uuid frame carrying another station's uuid leaves both mappings intact and the socket open", async () => {
+    await enrolled('sdk-node-aaa'); // stb-01
+    const ws = await connect();
+    const m = nextMsg(ws);
+    ws.send(hello('good', 'sdk-node-bbb', 'stb-02'));
+    await m;
+    ws.send(JSON.stringify({ t: 'uuid', earnapp_uuid: 'sdk-node-aaa' }));
+    await wait(150);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    const rows = db.prepare('SELECT name, earnapp_uuid u FROM stations ORDER BY name').all();
+    expect(rows).toEqual([{ name: 'stb-01', u: 'sdk-node-aaa' }, { name: 'stb-02', u: 'sdk-node-bbb' }]);
+    expect(db.prepare("SELECT 1 FROM audit WHERE action='station_uuid_conflict'").all()).toHaveLength(1);
+  });
+
+  it("a new station enrolling with another station's uuid enrolls but stays unmapped (conflict audited); a free uuid maps with history", async () => {
+    await enrolled('sdk-node-aaa'); // stb-01 owns it
+    const ws = await connect();
+    const m = nextMsg(ws);
+    ws.send(hello('good', 'sdk-node-aaa', 'stb-clone'));
+    expect((await m).t).toBe('enrolled');
+    const rows = db.prepare('SELECT name, earnapp_uuid u FROM stations ORDER BY name').all();
+    expect(rows).toEqual([{ name: 'stb-01', u: 'sdk-node-aaa' }, { name: 'stb-clone', u: null }]);
+    expect(db.prepare("SELECT 1 FROM audit WHERE action='station_uuid_conflict'").all()).toHaveLength(1);
+    expect(db.prepare("SELECT 1 FROM station_uuid_history WHERE station_id=2").all()).toHaveLength(0);
+    const ws2 = await connect();
+    const m2 = nextMsg(ws2);
+    ws2.send(hello('good', 'sdk-node-free', 'stb-new'));
+    expect((await m2).t).toBe('enrolled');
+    expect((db.prepare("SELECT earnapp_uuid u FROM stations WHERE name='stb-new'").get() as { u: string }).u).toBe('sdk-node-free');
+    expect(db.prepare("SELECT 1 FROM station_uuid_history h JOIN stations s ON s.id=h.station_id WHERE s.name='stb-new' AND h.uuid='sdk-node-free'").all()).toHaveLength(1);
+  });
+
+  it('hello with a new uuid records history; hello with null keeps the mapping', async () => {
+    const { token } = await enrolled('sdk-node-aaa');
+    const ws2 = await connect();
+    ws2.send(hello(token, 'sdk-node-ccc'));
+    await wait(150);
+    expect(cur()).toBe('sdk-node-ccc');
+    expect(hist().map((r) => r.uuid)).toEqual(['sdk-node-aaa', 'sdk-node-ccc']);
+    const ws3 = await connect();
+    ws3.send(hello(token, null));
+    await wait(150);
+    expect(cur()).toBe('sdk-node-ccc');
+    expect(hist()).toHaveLength(2);
+  });
+});

@@ -6,7 +6,7 @@ export const EventKind = z.enum([
 ]);
 export type EventKind = z.infer<typeof EventKind>;
 /** Events the SERVER writes itself (never accepted from agents): `link_mode` = "<from>→<to>" network mode change. */
-export type ServerEventKind = EventKind | 'link_mode';
+export type ServerEventKind = EventKind | 'link_mode' | 'uuid_changed';
 
 export const Hello = z.object({
   t: z.literal('hello'), station: z.string(), token: z.string(),
@@ -80,7 +80,11 @@ export type PtyData = z.infer<typeof PtyData>;
 export type PtyResize = z.infer<typeof PtyResize>;
 export type PtyClose = z.infer<typeof PtyClose>;
 
-const AgentMessage = z.discriminatedUnion('t', [Hello, Sample, AgentEvent, CmdResult, PtyData, PtyClose]);
+/** Agent -> server: `earnapp showid` now reports a different uuid (EarnApp reinstalled). */
+export const UuidUpdate = z.object({ t: z.literal('uuid'), earnapp_uuid: z.string().regex(/^sdk-node-[0-9A-Za-z]+$/) });
+export type UuidUpdate = z.infer<typeof UuidUpdate>;
+
+const AgentMessage = z.discriminatedUnion('t', [Hello, Sample, AgentEvent, CmdResult, PtyData, PtyClose, UuidUpdate]);
 export type AgentMessage = z.infer<typeof AgentMessage>;
 
 export function parseAgentMessage(raw: string): AgentMessage {

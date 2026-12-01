@@ -9,6 +9,8 @@ import { buildApp, listRoutes, type AppDeps } from '../src/api/routes.js';
 import { buildOverview, buildStationDetail, OVERVIEW_SNAPSHOT_SQL } from '../src/api/overview.js';
 import { createHash } from 'node:crypto';
 import { SettingsService } from '../src/api/settings.js';
+import { setStationUuid } from '../src/earnapp/uuidHistory.js';
+import { dayStartTs } from '../src/analytics/dayBoundary.js';
 import { LiveHub } from '../src/api/live.js';
 import { SessionStore } from '../src/auth/session.js';
 import { LoginLimiter } from '../src/auth/limiter.js';
@@ -29,7 +31,8 @@ const name = (i: number) => `stb-${String(i).padStart(2, '0')}`;
 function seed(db: ReturnType<typeof openDb>, now: number): void {
   const st = db.prepare('INSERT INTO stations(name, earnapp_uuid, token_hash, group_name, auto_repair) VALUES (?,?,?,?,?)');
   const sm = db.prepare('INSERT INTO samples(station_id, ts, cpu_pct, temp_c, uptime_s, local_ip, public_ip, earnapp_active, earnapp_since_s) VALUES (?,?,?,?,?,?,?,?,?)');
-  const sn = db.prepare('INSERT INTO earn_snapshots(uuid, ts, earned, uptime_ms, ips_json) VALUES (?,?,?,?,?)');
+  const sn = db.prepare('INSERT INTO earn_snapshots(uuid, ts, earned, uptime_ms, ips_json, earned_total) VALUES (?,?,?,?,?,?)');
+  const cps = db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)');
   const ip = db.prepare('INSERT INTO ip_history(station_id, ip, from_ts, to_ts) VALUES (?,?,?,NULL)');
   for (let i = 1; i <= 45; i++) {
     const id = Number(st.run(name(i), `u-${i}`, 'h', i <= 10 ? 'rumah' : null, i === 1 ? 1 : 0).lastInsertRowid);
@@ -37,11 +40,13 @@ function seed(db: ReturnType<typeof openDb>, now: number): void {
     const lastTs = i === 4 ? now - 10 * 60_000 : now - 5_000; // stb-04 offline
     sm.run(id, lastTs - 15_000, 10, 40, 1000, `192.168.1.${i}`, pub, 1, 100);
     sm.run(id, lastTs, 12.5, 41, 1015, `192.168.1.${i}`, pub, i === 3 ? 0 : 1, 100); // stb-03 disconnected
-    sn.run(`u-${i}`, now - 23 * H, 1, 5000, '[]');
-    sn.run(`u-${i}`, now - H, 1.5, 6000, '[]');
+    sn.run(`u-${i}`, now - 23 * H, 1, 5000, '[]', 1);
+    sn.run(`u-${i}`, now - H, 1.5, 6000, '[]', 1.5);
+    cps.run(`u-${i}`, Math.floor((now - 23 * H) / H) * H, now - 23 * H, 1, 1);
+    cps.run(`u-${i}`, Math.floor((now - H) / H) * H, now - H, 1.5, 1.5);
     ip.run(id, pub, now - 8 * 24 * H);
   }
-  sn.run('ghost', now - H, 9, 1, '[]'); // dashboard device with no station mapping
+  sn.run('ghost', now - H, 9, 1, '[]', 9); // dashboard device with no station mapping
   db.prepare("INSERT INTO outages(station_id, from_ts, to_ts, cause, evidence_json, kind) VALUES (3, ?, NULL, 'oom', '[]', 'disconnected')").run(now - 20 * 60_000);
   const up = db.prepare('INSERT INTO settings(key,value) VALUES(?,?)');
   up.run('earnapp_session_status', 'valid');
@@ -156,6 +161,7 @@ describe('auth', () => {
 
 describe('overview + station detail', () => {
   it('returns the 45 mapped stations only, with kpis, attention, ip ranking and shared IPs', async () => {
+    const now0 = Date.now();
     const { app } = setup();
     const { cookie } = await login(app);
     const r = await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } });
@@ -167,6 +173,9 @@ describe('overview + station detail', () => {
     expect(o.kpis.total).toBe(45);
     expect(o.kpis.online).toBe(44);
     expect(o.kpis.earnedToday).toBeGreaterThanOrEqual(0);
+    expect(o.dayStart).toBeLessThanOrEqual(Date.now());
+    expect(o.lastEarnUpdate).toBeGreaterThan(now0 - 2 * H);
+    expect(o.withdrawals).toEqual([]);
     expect(o.kpis.sharedIpCount).toBe(1);
     expect(o.session).toMatchObject({ status: 'valid' });
     const s1 = o.stations.find((s) => s.name === 'stb-01')!;
@@ -213,7 +222,7 @@ describe('commands', () => {
     const { cookie, csrf } = await login(app);
     expect((await app.inject({ method: 'POST', url: '/api/commands', headers: { cookie }, payload: { ...body, confirm: 3 } })).statusCode).toBe(403);
     expect((await app.inject({ method: 'POST', url: '/api/commands', headers: { cookie, 'x-csrf-token': csrf.slice(1) + 'a' }, payload: { ...body, confirm: 3 } })).statusCode).toBe(403);
-    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: { cookie }, payload: { idle_threshold_min: 60 } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: { cookie }, payload: { idle_cycles: 5 } })).statusCode).toBe(403);
   });
 
   it('3 targets without confirm -> 409; invalid input -> 400', async () => {
@@ -309,11 +318,11 @@ describe('settings', () => {
     const { cookie, csrf } = await login(app);
     const h = { cookie, 'x-csrf-token': csrf };
     const before = (await app.inject({ method: 'GET', url: '/api/settings', headers: { cookie } })).json() as SettingsView;
-    expect(before).toMatchObject({ cookie_set: false, telegram_token_set: false, idle_threshold_min: 90, session_provider: 'manual-cookie', auto_repair_global: false, auto_repair_kill_switch: false });
+    expect(before).toMatchObject({ cookie_set: false, telegram_token_set: false, idle_cycles: 3, day_start: '07:15', tz: 'Asia/Jakarta', earn_window_start_min: 20, earn_window_end_min: 30, session_provider: 'manual-cookie', auto_repair_global: false, auto_repair_kill_switch: false });
     const SECRET_COOKIE = 'oauth-refresh-token=SUPERSECRETCOOKIEVALUE';
     const put = await app.inject({ method: 'PUT', url: '/api/settings', headers: h, payload: {
       earnapp_cookie: SECRET_COOKIE, telegram_token: '123:BOTTOKENVALUE', telegram_chat_id: '42',
-      idle_threshold_min: 120, auto_repair_global: true, session_provider: 'chrome-cdp', cdp_url: 'http://chrome:9222',
+      idle_cycles: 5, day_start: '06:30', tz: 'Asia/Kolkata', earn_window_start_min: 10, earn_window_end_min: 40, auto_repair_global: true, session_provider: 'chrome-cdp', cdp_url: 'http://chrome:9222',
       stations: [{ name: 'stb-05', auto_repair: true, group_name: 'gudang' }],
     } });
     expect(put.statusCode).toBe(200);
@@ -321,7 +330,7 @@ describe('settings', () => {
     const g = await app.inject({ method: 'GET', url: '/api/settings', headers: { cookie } });
     expect(g.body).not.toContain('SUPERSECRETCOOKIEVALUE');
     expect(g.body).not.toContain('BOTTOKENVALUE');
-    expect(g.json()).toMatchObject({ cookie_set: true, telegram_token_set: true, telegram_chat_id: '42', idle_threshold_min: 120, auto_repair_global: true, session_provider: 'chrome-cdp', cdp_url: 'http://chrome:9222' });
+    expect(g.json()).toMatchObject({ cookie_set: true, telegram_token_set: true, telegram_chat_id: '42', idle_cycles: 5, day_start: '06:30', tz: 'Asia/Kolkata', earn_window_start_min: 10, earn_window_end_min: 40, auto_repair_global: true, session_provider: 'chrome-cdp', cdp_url: 'http://chrome:9222' });
     expect((g.json() as SettingsView).stations.find((s) => s.name === 'stb-05')).toEqual({ name: 'stb-05', auto_repair: true, group_name: 'gudang' });
     const stored = (db.prepare("SELECT value FROM settings WHERE key='earnapp_cookie'").get() as { value: string }).value;
     expect(stored).not.toContain('SUPERSECRET');
@@ -335,9 +344,73 @@ describe('settings', () => {
     const { app } = setup();
     const { cookie, csrf } = await login(app);
     const h = { cookie, 'x-csrf-token': csrf };
-    for (const payload of [{ idle_threshold_min: 0 }, { session_provider: 'x' }, { bogus: 1 }, { stations: [{ name: 'nope', auto_repair: true }] }]) {
+    for (const payload of [{ idle_cycles: 0 }, { idle_cycles: 25 }, { idle_threshold_min: 60 }, { tz: 'Mars/X' }, { day_start: '7:5' }, { earn_window_start_min: 30, earn_window_end_min: 30 }, { earn_window_start_min: 30, earn_window_end_min: 34 }, { earn_window_start_min: 45 }, { session_provider: 'x' }, { bogus: 1 }, { stations: [{ name: 'nope', auto_repair: true }] }]) {
       expect((await app.inject({ method: 'PUT', url: '/api/settings', headers: h, payload })).statusCode).toBe(400);
     }
+  });
+});
+
+describe('overview earning (checkpoints, day boundary)', () => {
+  it('earnedToday counts a uuid shared by two stations once', async () => {
+    const { app, db } = setup();
+    const { cookie } = await login(app);
+    db.prepare('DELETE FROM earn_checkpoints').run();
+    const boundary = dayStartTs(Date.now(), '07:15', 'Asia/Jakarta');
+    const cp = db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)');
+    cp.run('u-1', 1, boundary - H, 0, 5);
+    cp.run('u-1', 2, boundary + H, 0, 6);
+    db.prepare("UPDATE stations SET earnapp_uuid='u-1'").run(); // every station shares u-1
+    const o = (await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } })).json() as Overview;
+    expect(o.kpis.earnedToday).toBeCloseTo(1, 6);
+  });
+  it('earnedToday counts only since the 07:15 WIB boundary; withdraw is listed, not negative', async () => {
+    const { app, db } = setup();
+    const { cookie } = await login(app);
+    db.prepare('DELETE FROM earn_checkpoints').run();
+    const now = Date.now();
+    const boundary = dayStartTs(now, '07:15', 'Asia/Jakarta');
+    const cp = db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)');
+    cp.run('u-1', 1, boundary - 2 * H, 0.2, 5);   // baseline before boundary
+    cp.run('u-1', 2, boundary + H, 0.1, 5.75);   // withdrew in between, earned_total still grows
+    cp.run('u-2', 1, boundary - H, 0, 3);
+    cp.run('u-2', 2, boundary + 2 * H, 0, 3.25);
+    db.prepare('INSERT INTO earn_withdrawals(uuid, ts, earned_before, earned_after, earned_total) VALUES (?,?,?,?,?)').run('u-1', now - H, 0.9, 0.1, 5.75);
+    const o = (await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } })).json() as Overview;
+    expect(o.dayStart).toBe(boundary);
+    expect(o.kpis.earnedToday).toBeCloseTo(1, 6);
+    expect(o.lastEarnUpdate).toBe(boundary + 2 * H);
+    expect(o.withdrawals).toEqual([{ name: 'stb-01', ts: now - H, before: 0.9, after: 0.1 }]);
+  });
+
+  it('idle after 4 consecutive flat checkpoints (3 cycles); a single flat cycle stays earning', async () => {
+    const { app, db } = setup();
+    const { cookie } = await login(app);
+    db.prepare('DELETE FROM earn_checkpoints').run();
+    const now = Date.now();
+    const cp = db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)');
+    const h0 = Math.floor(now / H) * H;
+    for (let k = 0; k < 4; k++) cp.run('u-1', h0 - k * H, now - 1000 - k * H, 0.1, 2); // flat
+    for (let k = 0; k < 2; k++) cp.run('u-2', h0 - k * H, now - 1000 - k * H, 0.1, 2); // one flat cycle only
+    const o = (await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } })).json() as Overview;
+    expect(o.stations.find((s) => s.name === 'stb-01')!.status).toBe('idle');
+    expect(o.stations.find((s) => s.name === 'stb-02')!.status).toBe('earning');
+  });
+});
+
+describe('overview with uuid history', () => {
+  it('station earning sums all its uuids; old uuid on the dashboard is unmapped (no alert); isIdle sees only the current uuid', async () => {
+    const { app, db } = setup();
+    const { cookie } = await login(app);
+    const now = Date.now();
+    // stb-01 reinstalled: u-1 (old: +0.5 in 24h from seed) -> u-new
+    expect(setStationUuid(db, 1, 'sdk-node-new', now - 3 * H)).toBe(true);
+    const cp = db.prepare('INSERT INTO earn_checkpoints(uuid, hour_ts, ts, earned, earned_total) VALUES (?,?,?,?,?)');
+    cp.run('sdk-node-new', Math.floor((now - 2 * H) / H) * H, now - 2 * H, 0.1, 2);
+    cp.run('sdk-node-new', Math.floor((now - 1 * H) / H) * H, now - H + 1000, 0.35, 2.25);
+    const o = (await app.inject({ method: 'GET', url: '/api/overview', headers: { cookie } })).json() as Overview;
+    const row = o.stations.find((s) => s.name === 'stb-01')!;
+    expect(row.earned24h).toBeCloseTo(0.5 + 0.25, 6);
+    expect(row.status).not.toBe('idle');
   });
 });
 

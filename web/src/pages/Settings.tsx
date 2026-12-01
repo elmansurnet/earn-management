@@ -3,6 +3,11 @@ import { ApiError, getSettings, putSettings } from '../api';
 import { useOverview } from '../store';
 import type { SessionProviderKind, SettingsPatch, SettingsView } from '../types';
 
+function validTz(tz: string): boolean {
+  if (!tz) return false;
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; }
+}
+
 const SESSION_LABEL = { valid: 'valid', expired: 'kedaluwarsa', error: 'bermasalah' } as const;
 
 /**
@@ -19,8 +24,12 @@ export function Settings() {
   const [tgToken, setTgToken] = useState('');
   const [tgChat, setTgChat] = useState('');
   const [enroll, setEnroll] = useState('');
-  const [idle, setIdle] = useState('90');
-  const [idleErr, setIdleErr] = useState<string | null>(null);
+  const [cycles, setCycles] = useState('3');
+  const [dayStart, setDayStart] = useState('07:15');
+  const [tz, setTz] = useState('Asia/Jakarta');
+  const [winStart, setWinStart] = useState('20');
+  const [winEnd, setWinEnd] = useState('30');
+  const [fieldErr, setFieldErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const inflight = useRef(0);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -31,7 +40,12 @@ export function Settings() {
     setProvider(v.session_provider);
     setCdpUrl(v.cdp_url ?? '');
     setTgChat(v.telegram_chat_id ?? '');
-    setIdle(String(v.idle_threshold_min));
+    setCycles(String(v.idle_cycles));
+    setDayStart(v.day_start);
+    setTz(v.tz);
+    setWinStart(String(v.earn_window_start_min));
+    setWinEnd(String(v.earn_window_end_min));
+    setFieldErr(null);
     setCookie(''); setTgToken(''); setEnroll('');
   };
 
@@ -69,10 +83,24 @@ export function Settings() {
     if (tgToken.trim()) p.telegram_token = tgToken.trim();
     if (tgChat.trim() !== (view.telegram_chat_id ?? '')) p.telegram_chat_id = tgChat.trim() || null;
     if (enroll) p.enroll_token = enroll;
-    const n = Number(idle);
-    if (idle.trim() === '' || !Number.isInteger(n) || n < 5 || n > 1440) { setIdleErr('Ambang idle harus bilangan bulat 5-1440 menit'); return; }
-    setIdleErr(null);
-    if (n !== view.idle_threshold_min) p.idle_threshold_min = n;
+    const intIn = (s: string, lo: number, hi: number): number | null => {
+      const n = Number(s);
+      return s.trim() !== '' && Number.isInteger(n) && n >= lo && n <= hi ? n : null;
+    };
+    const nc = intIn(cycles, 1, 24);
+    if (nc === null) { setFieldErr('Siklus idle harus bilangan bulat 1-24'); return; }
+    const ds = dayStart.trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(ds)) { setFieldErr('Batas hari harus berformat HH:MM (24 jam)'); return; }
+    const zone = tz.trim();
+    if (!validTz(zone)) { setFieldErr('Zona waktu tidak valid (contoh: Asia/Jakarta)'); return; }
+    const ws = intIn(winStart, 0, 59), we = intIn(winEnd, 0, 59);
+    if (ws === null || we === null || ws >= we) { setFieldErr('Jendela checkpoint: menit mulai harus lebih kecil dari menit akhir (0-59)'); return; }
+    setFieldErr(null);
+    if (nc !== view.idle_cycles) p.idle_cycles = nc;
+    if (ds !== view.day_start) p.day_start = ds;
+    if (zone !== view.tz) p.tz = zone;
+    if (ws !== view.earn_window_start_min) p.earn_window_start_min = ws;
+    if (we !== view.earn_window_end_min) p.earn_window_end_min = we;
     if (Object.keys(p).length === 0) { setMsg({ text: 'Tidak ada perubahan', bad: false }); return; }
     void send(p, adopt);
   };
@@ -131,9 +159,17 @@ export function Settings() {
 
       <div className="sec">
         <h3>Ambang &amp; pendaftaran</h3>
-        <div className="field"><label htmlFor="idle">Ambang idle (menit)</label>
-          <input id="idle" type="number" min={5} max={1440} aria-label="Ambang idle (menit)" value={idle} onChange={(e) => setIdle(e.target.value)} />
-          {idleErr && <span className="err-msg" role="alert">{idleErr}</span>}</div>
+        <div className="field"><label htmlFor="cyc">Siklus idle</label>
+          <input id="cyc" type="number" min={1} max={24} aria-label="Siklus idle" value={cycles} onChange={(e) => setCycles(e.target.value)} /></div>
+        <div className="field"><label htmlFor="ds">Batas hari (HH:MM)</label>
+          <input id="ds" aria-label="Batas hari (HH:MM)" placeholder="07:15" value={dayStart} onChange={(e) => setDayStart(e.target.value)} /></div>
+        <div className="field"><label htmlFor="tz">Zona waktu</label>
+          <input id="tz" aria-label="Zona waktu" placeholder="Asia/Jakarta" value={tz} onChange={(e) => setTz(e.target.value)} /></div>
+        <div className="field"><label htmlFor="ws">Jendela checkpoint: menit mulai</label>
+          <input id="ws" type="number" min={0} max={59} aria-label="Jendela checkpoint: menit mulai" value={winStart} onChange={(e) => setWinStart(e.target.value)} /></div>
+        <div className="field"><label htmlFor="we">Jendela checkpoint: menit akhir</label>
+          <input id="we" type="number" min={0} max={59} aria-label="Jendela checkpoint: menit akhir" value={winEnd} onChange={(e) => setWinEnd(e.target.value)} /></div>
+        {fieldErr && <span className="err-msg" role="alert">{fieldErr}</span>}
         <div className="field"><label htmlFor="en">Token pendaftaran agen</label>
           <input id="en" type="password" autoComplete="off" aria-label="Token pendaftaran agen" placeholder={view.enroll_token_set ? 'Isi untuk mengganti' : 'Minimal 16 karakter'} value={enroll} onChange={(e) => setEnroll(e.target.value)} />
           {view.enroll_token_set && <span className="okmsg">token tersimpan</span>}</div>

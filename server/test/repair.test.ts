@@ -47,6 +47,16 @@ describe('RepairController', () => {
     await c.whenIdle('a');
     expect(calls).toEqual(['a:restart_earnapp']);
   });
+  it('U6 fix: forget (station deleted) cancels the ladder and drops the attempt budget / exhausted marker', async () => {
+    const { c, calls, adv, db } = mk();
+    await c.onDisconnected('a', 'earnapp_stopped');
+    db.prepare("INSERT INTO settings(key, value) VALUES('repair_exhausted_notified:a', '1')").run();
+    c.forget('a');
+    await adv(5 * MIN);
+    await c.whenIdle('a');
+    expect(calls).toEqual(['a:restart_earnapp']); // no reboot of a deleted station
+    expect(db.prepare("SELECT key FROM settings WHERE key LIKE 'repair_%:a'").all()).toEqual([]);
+  });
   it.each([['dns_fail'], ['link_down']] as const)('holds on %s', async (cause) => {
     const { c, run } = mk();
     expect(await c.onDisconnected('a', cause)).toBe('held');

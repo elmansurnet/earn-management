@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError, getCommand, getCommands, getPresets, LOGOUT_EVENT, reenroll, repair, setCsrf, streamCommands } from './api';
+import { api, ApiError, deleteStation, getCommand, getCommands, getPresets, LOGOUT_EVENT, reenroll, repair, setCsrf, streamCommands } from './api';
 import type { CommandBody, CommandLine } from './types';
 
 const enc = new TextEncoder();
@@ -181,6 +181,15 @@ describe('final review: heartbeat, repair confirm, history, re-enroll', () => {
       ['/api/commands?limit=20&before=1234', 'GET'], ['/api/commands/abc-1', 'GET'], ['/api/stations/STB%201/reenroll', 'POST'],
     ]);
     expect(headersOf(2)['x-csrf-token']).toBe('tok');
+  });
+
+  it('deleteStation sends DELETE with csrf and {confirm, uninstall_agent}', async () => {
+    fetchMock.mockImplementation(async () => json({ deleted: true, agentUninstall: 'skipped_offline' }));
+    expect(await deleteStation('STB 1', 'STB 1', true)).toEqual({ deleted: true, agentUninstall: 'skipped_offline' });
+    const [url, init] = fetchMock.mock.calls[0]! as [string, RequestInit];
+    expect([url, init.method]).toEqual(['/api/stations/STB%201', 'DELETE']);
+    expect(JSON.parse(init.body as string)).toEqual({ confirm: 'STB 1', uninstall_agent: true });
+    expect(headersOf(0)['x-csrf-token']).toBe('tok');
   });
 });
 

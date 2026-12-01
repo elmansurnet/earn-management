@@ -19,7 +19,7 @@ class FakeSocket {
 
 const ov = (ts: number): Overview => ({
   ts, kpis: { online: 0, total: 0, earnedToday: 0, avgEarnappUptimeMs: 0, avgStbUptimeS: 0, idle: 0, sharedIpCount: 0, backupCount: 0 },
-  stations: [], unmapped: 0, attention: [], ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [],
+  stations: [], unmapped: 0, attention: [], ipRanking: [], sharedIps: [], session: { status: 'valid', checkedAt: null }, warnings: [], dayStart: 0, lastEarnUpdate: null, withdrawals: [],
 });
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
