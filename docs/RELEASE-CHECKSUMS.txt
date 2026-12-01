@@ -2,7 +2,13 @@ EarnApp Management agent release checksums
 ==========================================
 
 Version: 0.3.0
-Built:   2026-12-01 with go1.27.4 (windows/amd64 host, cross-compiled; GOTOOLCHAIN=local, CGO_ENABLED=0, -buildvcs=false)
+Built:   2026-12-01 with go1.27.4 from commit c23d28e, LF line endings (GOTOOLCHAIN=local, CGO_ENABLED=0, -buildvcs=false).
+         Reproduced bit-for-bit on two hosts: Linux/amd64 VPS (go1.27.4) and Windows/amd64 (go1.27.4, sources
+         exported with core.autocrlf=false). A Windows checkout with CRLF sources gives DIFFERENT checksums
+         (the Go build ID hashes the source bytes); .gitattributes now forces LF for *.go, go.mod and go.sum.
+         Any other Go version also gives different checksums (go1.25.0 was tried: different).
+         VPS note: aaPanel's Go (/usr/local/btgo) is go1.25.0; build with go1.27.4 and `env -u GOROOT`
+         so the compiler does not pick up the other Go's standard library.
 Command: bash agent/build.sh 0.3.0
          = (in agent/) GOOS=linux GOARCH=arm64 go vet ./...
            GOOS=linux GOARCH=arm64       go build -trimpath -ldflags "-s -w -X main.version=0.3.0" -o ../dist/earnapp-agent-linux-arm64 ./cmd/agent
@@ -10,8 +16,8 @@ Command: bash agent/build.sh 0.3.0
 Checks:  no "FAKE_" in either binary (fake collector exists only with -tags fakecollect)
 
 sha256:
-038fc3c286579cb2823c9200241456e76d4ecbeb981f56afa872723dd3b266e0  earnapp-agent-linux-arm64   (default: uname -m = aarch64)
-5f28200af702d37266a1263ceaeefdc4bfdc0be6e1618e0fa8b64bdd28f0355d  earnapp-agent-linux-armv7   (fallback: uname -m = armv7l)
+c4b394f5200324229de962b3fb94d6e62df7b19459af0a2ad41b32f622a54828  earnapp-agent-linux-arm64   (default: uname -m = aarch64)
+dfb4bb259732f21846c69dbf352019a075ca5d76dd98eaa9d23f7c0c490b5e39  earnapp-agent-linux-armv7   (fallback: uname -m = armv7l)
 
 Binaries are not committed (dist/ is gitignored). Rebuilding the same commit with the same Go
 version and flags should give the same checksums (no VCS stamp: -buildvcs=false); verify on the STB with

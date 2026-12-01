@@ -1,2 +1,7 @@
 *.sh text eol=lf
 *.service text eol=lf
+# Go sources must stay LF on every OS: line endings change the Go build ID, so a CRLF checkout
+# (core.autocrlf=true on Windows) gives different agent checksums than the LF build in RELEASE-CHECKSUMS.txt.
+*.go text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf

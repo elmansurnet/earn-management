@@ -25,5 +25,5 @@ Panduan lengkap: `docs/PANDUAN-DEPLOYMENT.md` bagian 11. Ganti `<...>` dengan ni
 **Masalah umum:** `Permission denied (publickey)` -> pasang kunci SSH, pakai `--tailscale`, atau `--password-file`/`--ask-password` bila STB login dengan password; `token file ... readable` -> `chmod 600`; peringatan `wifiid-stb not found` -> jalankan `install-wifiid-stb.sh`; agen ditolak 4401 -> enroll ulang dari dashboard (agen menunggu 10 menit sebelum mencoba lagi; `systemctl restart earnapp-agent` untuk mencoba sekarang).
 
 Checksum biner v0.3.0 (`sha256sum dist/earnapp-agent-linux-*`, detail build di `docs/RELEASE-CHECKSUMS.txt`):
-- `earnapp-agent-linux-arm64`: `038fc3c286579cb2823c9200241456e76d4ecbeb981f56afa872723dd3b266e0`
-- `earnapp-agent-linux-armv7`: `5f28200af702d37266a1263ceaeefdc4bfdc0be6e1618e0fa8b64bdd28f0355d`
+- `earnapp-agent-linux-arm64`: `c4b394f5200324229de962b3fb94d6e62df7b19459af0a2ad41b32f622a54828`
+- `earnapp-agent-linux-armv7`: `dfb4bb259732f21846c69dbf352019a075ca5d76dd98eaa9d23f7c0c490b5e39`
